@@ -9,8 +9,9 @@
 #include <thread>
 
 //
-// Looks for a new release of Sonora Play on GitHub (https://api.github.com/repos/<owner>/<repo>/releases/latest):
-// shortly after the start and then once a day, plus on request. Runs on its own thread and never blocks the caller;
+// Looks for a new release of Sonora Play on GitHub: the redirect of https://github.com/<owner>/<repo>/releases/latest,
+// or the API (https://api.github.com/repos/<owner>/<repo>/releases/latest) if that doesn't work.
+// Checks shortly after the start and then once a day, plus on request. Runs on its own thread and never blocks the caller;
 // network errors are just reported. Nothing but the request itself (User-Agent "SonoraPlay") is sent.
 //
 class UpdateChecker
@@ -56,7 +57,11 @@ public:
 private:
     void Run() noexcept;
     Result Check(bool manual);
-    bool Fetch(std::string& body, unsigned long& httpStatus);
+    bool CheckReleasePage(Result& result);
+    void SetLatestRelease(Result& result, std::string tag, const std::string& url) const;
+    // a GET over https; without followRedirects, a redirect is returned with its location (and no body)
+    bool Fetch(const wchar_t* host, const wchar_t* path, const wchar_t* headers, bool followRedirects,
+        std::string& body, unsigned long& httpStatus, std::string& location);
 
 private:
     const std::string                       m_currentVersion;

@@ -35,9 +35,33 @@ namespace
     constexpr auto WakeUpInterval = 1h;         // the wall clock is compared hourly (standby, hibernation)
     constexpr size_t MaxResponseSize = 1024 * 1024;
 
+    // The release page redirects to the latest release (/releases/tag/<tag>), or to /releases if there is none.
+    // It isn't rate limited, unlike the API (60 requests an hour per IP address, often shared by many users).
+    constexpr const wchar_t* WebHost = L"github.com";
+    constexpr const wchar_t* WebPath = L"/nrksu1tan/SonoraPlay/releases/latest";
     constexpr const wchar_t* ApiHost = L"api.github.com";
     constexpr const wchar_t* ApiPath = L"/repos/nrksu1tan/SonoraPlay/releases/latest";
+    constexpr const wchar_t* ApiHeaders = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
     constexpr const wchar_t* UserAgent = L"SonoraPlay";
+
+    bool StartsWithNoCase(const string& text, const string& prefix)
+    {
+        if (text.size() < prefix.size())
+        {
+            return false;
+        }
+        for (size_t i = 0; i < prefix.size(); ++i)
+        {
+            const char a = text[i];
+            const char b = prefix[i];
+
+            if ((a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a) != (b >= 'A' && b <= 'Z' ? b + ('a' - 'A') : b))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     vector<int> ParseVersion(string version)
     {
@@ -246,10 +270,16 @@ UpdateChecker::Result UpdateChecker::Check(bool manual)
     Result result;
     result.manual = manual;
 
+    if (CheckReleasePage(result))
+    {
+        return result;
+    }
+    // the API as a fallback
     string body;
+    string location;
     unsigned long httpStatus = 0;
 
-    if (!Fetch(body, httpStatus))
+    if (!Fetch(ApiHost, ApiPath, ApiHeaders, true, body, httpStatus, location))
     {
         spdlog::info("update check: no response");
         result.status = Status::Failed;
@@ -285,13 +315,61 @@ UpdateChecker::Result UpdateChecker::Check(bool manual)
         result.status = Status::UpToDate;
         return result;
     }
-    string tag = release.value(QStringLiteral("tag_name")).toString().trimmed().toStdString();
+    const string tag = release.value(QStringLiteral("tag_name")).toString().trimmed().toStdString();
+    const string url = release.value(QStringLiteral("html_url")).toString().toStdString();
 
+    SetLatestRelease(result, tag, url);
+    return result;
+}
+
+bool UpdateChecker::CheckReleasePage(Result& result)
+{
+    string body;
+    string location;
+    unsigned long httpStatus = 0;
+
+    if (!Fetch(WebHost, WebPath, nullptr, false, body, httpStatus, location))
+    {
+        return false;
+    }
+    if (httpStatus < 300 || httpStatus >= 400 || location.empty())
+    {
+        spdlog::debug("update check: release page answered with HTTP status {}", httpStatus);
+        return false;
+    }
+    const string tagPrefix = string(AppInfo::RepositoryUrl) + "/releases/tag/";
+
+    if (StartsWithNoCase(location, tagPrefix))
+    {
+        string tag = location.substr(tagPrefix.size());
+        const auto end = tag.find_first_of("/?#");
+
+        if (end != string::npos)
+        {
+            tag.resize(end);
+        }
+        SetLatestRelease(result, tag, location);
+        return true;
+    }
+    const string releasesUrl = string(AppInfo::RepositoryUrl) + "/releases";
+
+    if (location.size() == releasesUrl.size() && StartsWithNoCase(location, releasesUrl))
+    {
+        spdlog::info("update check: no release published yet");
+        result.status = Status::NoRelease;
+        return true;
+    }
+    spdlog::debug("update check: release page redirects to \"{}\"", location);
+    return false;
+}
+
+void UpdateChecker::SetLatestRelease(Result& result, string tag, const string& url) const
+{
     if (ParseVersion(tag).empty())
     {
         spdlog::info("update check: unexpected tag \"{}\"", tag);
         result.status = Status::Failed;
-        return result;
+        return;
     }
     if (tag.front() == 'v' || tag.front() == 'V')
     {
@@ -300,19 +378,18 @@ UpdateChecker::Result UpdateChecker::Check(bool manual)
     result.latestVersion = tag;
 
     // only a page of the project is ever opened
-    const QString url = release.value(QStringLiteral("html_url")).toString();
-    const QString projectPrefix = QString::fromLatin1(AppInfo::RepositoryUrl) + QStringLiteral("/");
+    const string projectPrefix = string(AppInfo::RepositoryUrl) + "/";
 
-    result.releaseUrl = url.startsWith(projectPrefix, Qt::CaseInsensitive) ? url.toStdString() : string(AppInfo::ReleasesUrl);
+    result.releaseUrl = StartsWithNoCase(url, projectPrefix) ? url : string(AppInfo::ReleasesUrl);
     result.status = CompareVersions(result.latestVersion, m_currentVersion) > 0 ? Status::UpdateAvailable : Status::UpToDate;
 
     spdlog::info("update check: latest release {}, this is {}", result.latestVersion, m_currentVersion);
-    return result;
 }
 
 #ifdef _WIN32
 
-bool UpdateChecker::Fetch(string& body, unsigned long& httpStatus)
+bool UpdateChecker::Fetch(const wchar_t* host, const wchar_t* path, const wchar_t* headers, bool followRedirects,
+    string& body, unsigned long& httpStatus, string& location)
 {
     struct InternetHandle
     {
@@ -345,13 +422,13 @@ bool UpdateChecker::Fetch(string& body, unsigned long& httpStatus)
     ::WinHttpSetTimeouts(session.handle, 10000, 10000, 10000, 20000);
 
     InternetHandle connection;
-    connection.handle = ::WinHttpConnect(session.handle, ApiHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    connection.handle = ::WinHttpConnect(session.handle, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
 
     if (!connection.handle)
     {
         return false;
     }
-    HINTERNET request = ::WinHttpOpenRequest(connection.handle, L"GET", ApiPath, nullptr,
+    HINTERNET request = ::WinHttpOpenRequest(connection.handle, L"GET", path, nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
 
     if (!request)
@@ -386,13 +463,21 @@ bool UpdateChecker::Fetch(string& body, unsigned long& httpStatus)
         }
     } requestGuard{ *this };
 
-    // never follow a redirect away from https
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    ::WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    if (followRedirects)
+    {
+        // never follow a redirect away from https
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        ::WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    }
+    else
+    {
+        // the redirect itself is the answer
+        DWORD disable = WINHTTP_DISABLE_REDIRECTS;
+        ::WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable));
+    }
 
-    constexpr const wchar_t* headers = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
-
-    if (!::WinHttpSendRequest(request, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    if (!::WinHttpSendRequest(request, headers ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers ? static_cast<DWORD>(-1L) : 0,
+            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !::WinHttpReceiveResponse(request, nullptr))
     {
         return false;
@@ -406,6 +491,23 @@ bool UpdateChecker::Fetch(string& body, unsigned long& httpStatus)
         return false;
     }
     httpStatus = status;
+
+    if (status >= 300 && status < 400)
+    {
+        wchar_t buffer[1024]{};
+        DWORD bufferSize = sizeof(buffer) - sizeof(buffer[0]);
+
+        if (::WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, buffer, &bufferSize, WINHTTP_NO_HEADER_INDEX))
+        {
+            // (a URL: ASCII)
+            for (const wchar_t* c = buffer; *c; ++c)
+            {
+                location += *c < 0x80 ? static_cast<char>(*c) : '?';
+            }
+        }
+        // the body of a redirect isn't needed
+        return true;
+    }
 
     for (;;)
     {
@@ -444,7 +546,7 @@ bool UpdateChecker::Fetch(string& body, unsigned long& httpStatus)
 
 #else
 
-bool UpdateChecker::Fetch(string&, unsigned long&)
+bool UpdateChecker::Fetch(const wchar_t*, const wchar_t*, const wchar_t*, bool, string&, unsigned long&, string&)
 {
     // not implemented on this platform
     return false;
