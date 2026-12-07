@@ -1,11 +1,16 @@
 #include "TimeLabel.h"
+#include "ui/Theme.h"
+
+#include <QKeyEvent>
+#include <QPainter>
+
 #include <sstream>
 #include <iomanip>
 
 using namespace std;
 using namespace literals;
 
-const QString TimeLabel::undefinedTimeLabel(tr("--:--"));
+const QString TimeLabel::undefinedTimeLabel(QStringLiteral("--:--"));
 
 TimeLabel::TimeLabel(const SharedPtr<IValueCollection>& config, const QString& label)
     : QLabel(label)
@@ -13,6 +18,8 @@ TimeLabel::TimeLabel(const SharedPtr<IValueCollection>& config, const QString& l
     , m_currentSeconds{ 0 }
     , m_totalSeconds{ 0 }
 {
+    // reachable with Tab: Space/Enter switch between remaining and total time
+    setFocusPolicy(Qt::TabFocus);
 }
 
 QString TimeLabel::FormatTimeInfo(int t, const string prefix /*= {}*/)
@@ -28,17 +35,13 @@ QString TimeLabel::FormatTimeInfo(int t, const string prefix /*= {}*/)
         const int h = t / 3600;
         t -= (h * 3600);
 
-        if (h < 100)
-        {
-            ss << setw(2) << setfill('0') << h;
-        }
-        else
-        {
-            ss << h;
-        }
-        ss << ":"s;
+        ss << h << ":"s << setw(2) << setfill('0') << (t / 60);
     }
-    ss << setw(2) << setfill('0') << (t / 60);
+    else
+    {
+        // (no leading zero: "2:31")
+        ss << (t / 60);
+    }
     ss << ":"s;
     ss << setw(2) << setfill('0') << (t % 60);
 
@@ -63,7 +66,8 @@ void TimeLabel::SetLabel(int currentSeconds, int totalSeconds, bool remainingMod
     {
         if (remainingMode)
         {
-            setText(FormatTimeInfo(totalSeconds - currentSeconds, "-"s));
+            // (U+2212 MINUS SIGN: as wide as the digits)
+            setText(FormatTimeInfo(totalSeconds - currentSeconds, "\xE2\x88\x92"s));
         }
         else
         {
@@ -77,7 +81,7 @@ void TimeLabel::SetLabel(int currentSeconds, int totalSeconds, bool remainingMod
     }
 }
 
-void TimeLabel::mousePressEvent(QMouseEvent* ev)
+void TimeLabel::ToggleMode()
 {
     if (m_totalSeconds > 0 && m_currentSeconds >= 0 && m_currentSeconds <= m_totalSeconds)
     {
@@ -86,5 +90,57 @@ void TimeLabel::mousePressEvent(QMouseEvent* ev)
 
         SetLabel(m_currentSeconds, m_totalSeconds, newRemainingMode);
     }
+}
+
+void TimeLabel::mousePressEvent(QMouseEvent* ev)
+{
+    ToggleMode();
     QLabel::mousePressEvent(ev);
+}
+
+void TimeLabel::keyPressEvent(QKeyEvent* ev)
+{
+    switch (ev->key())
+    {
+    case Qt::Key_Space:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        ToggleMode();
+        ev->accept();
+        return;
+
+    default:
+        break;
+    }
+    QLabel::keyPressEvent(ev);
+}
+
+void TimeLabel::paintEvent(QPaintEvent* ev)
+{
+    QLabel::paintEvent(ev);
+
+    if (ui::ShowsFocusRing(this))
+    {
+        // around the text only
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const int textWidth = fontMetrics().horizontalAdvance(text());
+        QRectF ring(contentsRect());
+
+        if (alignment() & Qt::AlignRight)
+        {
+            ring.setLeft(ring.right() - textWidth);
+        }
+        else
+        {
+            ring.setWidth(textWidth);
+        }
+        ring.adjust(-5., 0., 5., 0.);
+        ring = ring.intersected(QRectF(rect()).adjusted(1., 0., -1., 0.));
+
+        painter.setPen(QPen(palette().color(QPalette::Highlight), 1.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(ring.adjusted(0.75, 0.75, -0.75, -0.75), 4., 4.);
+    }
 }

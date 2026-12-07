@@ -6,6 +6,7 @@
 #include <thread>
 #include <chrono>
 #include <functional>
+#include <algorithm>
 
 #include "MainDlg.h"
 #include "AppInfo.h"
@@ -19,6 +20,10 @@
 #include "Trim.h"
 
 #include "WindowsMultimediaStateReceiver.h"
+#include "UiPreview.h"
+#include "ui/AppIcon.h"
+#include "ui/Controls.h"
+#include "ui/Theme.h"
 
 #include <spdlog/sinks/msvc_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -60,6 +65,8 @@ static bool g_legacyConfigTakenOver = false;
 //   -config=<name>   separate settings (letters and digits)
 //   -log             write a log file
 //   -debug           debug log level
+//   --ui-preview=<dir>  renders the UI to PNG files and exits
+//   --export-icon=<dir> writes the app icon (SonoraPlay.ico, SonoraPlay.png) and exits
 //
 // commandline parameters for debugging (Visual Studio):
 // .../.vs/launch.vs.json
@@ -67,6 +74,19 @@ static bool g_legacyConfigTakenOver = false;
 //
 int main(int argc, char** argv)
 {
+    // --ui-preview=<dir>: renders the UI to PNG files and exits (no network, no audio)
+    for (int nArg = 1; argv && nArg < argc; ++nArg)
+    {
+        if (argv[nArg] && strncmp(argv[nArg], "--ui-preview=", strlen("--ui-preview=")) == 0)
+        {
+            return RunUiPreview(argc, argv, QString::fromLocal8Bit(argv[nArg] + strlen("--ui-preview=")));
+        }
+        if (argv[nArg] && strncmp(argv[nArg], "--export-icon=", strlen("--export-icon=")) == 0)
+        {
+            return RunIconExport(argc, argv, QString::fromLocal8Bit(argv[nArg] + strlen("--export-icon=")));
+        }
+    }
+
     // lets the installer (AppMutex) detect a running Sonora Play; the handles are closed by Windows at exit
     // (the single instance handling itself is done by MainDlg)
     (void)::CreateMutexW(nullptr, FALSE, AppInfo::AppMutexName);
@@ -141,6 +161,11 @@ int main(int argc, char** argv)
         QApplication::setApplicationDisplayName(QString::fromUtf8(AppInfo::Name));
         QApplication::setApplicationVersion(QString::fromUtf8(AppInfo::Version));
 
+        // the look: light/dark following Windows, our style, fonts and icons
+        QApplication::setWindowIcon(ui::AppIcon::Icon());
+        ui::Theme::Instance().Install(app.get());
+        ui::InstallAccessibility();
+
         // init logger thread-pool
         spdlog::init_thread_pool(4096, 1);
 
@@ -183,6 +208,15 @@ int main(int argc, char** argv)
         }
         // initializing the config
         InitializeConfig(config);
+
+        // the look the user has chosen (like Windows, light or dark), the states of the switches ("On"/"Off")
+        ui::Theme::Instance().SetSchemePreference(static_cast<ui::SchemePreference>(
+            std::clamp(VariantValue::Key("Theme").TryGet<int>(config).value_or(0), 0, 2)));
+        {
+            const auto languageManager = GetLanguageManager(config);
+            ui::ToggleSwitch::SetStateTexts(QString::fromUtf8(languageManager->GetString(StringID::SWITCH_ON).c_str()),
+                QString::fromUtf8(languageManager->GetString(StringID::SWITCH_OFF).c_str()));
+        }
 
         // Persist right away (if anything has changed): on the very first run InitializeConfig() has
         // just generated the AirPlay identity (HWaddress), which must survive a logoff, a shutdown or a

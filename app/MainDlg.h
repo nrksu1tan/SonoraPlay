@@ -1,17 +1,10 @@
 #pragma once
 
 #include <QApplication>
-#include <QLabel>
-#include <QMenuBar>
-#include <QGroupBox>
-#include <QLineEdit>
-#include <QPushButton>
-#include <QCheckBox>
-#include <QProgressBar>
-#include <QPixmap>
+#include <QImage>
+#include <QMenu>
 #include <QString>
 #include <QByteArray>
-#include <QFormLayout>
 #include <QPointer>
 #include <QSystemTrayIcon>
 #include <QAction>
@@ -39,9 +32,16 @@
 #include "IMultimediaStateReceiver.h"
 #include "IMultimediaStateProvider.h"
 #include "ThreadPool.h"
+#include "SettingsDlg.h"
 
 class TimeLabel;
 class UpdateChecker;
+
+namespace ui
+{
+    class MiniPlayer;
+    class TurntableView;
+}
 
 //
 // based on Qt example: https://doc.qt.io/qt-6/qtwidgets-layouts-basiclayouts-example.html
@@ -78,12 +78,25 @@ public:
 private:
     void RunScheduler() noexcept;
 
-    void CreateMenuBar();
-    void WidgetCreateStatusGroup();
-    void WidgetCreateAirportGroup();
-    void WidgetCreateTitleInfoGroup();
-    void WidgetCreateMultimediaControlGroup();
+    void CreateTurntableView();
+    void CreateMiniPlayer();
+    void CreateMoreMenu();
+    void ShowMoreMenu(const QPoint& globalPos, bool byKeyboard);
     void UpdateMultimediaControlAccessibleNames();
+    void UpdateStatus();
+    void UpdateNowPlaying();
+    void UpdateVolumeLevel();
+    void ShowCloseToTrayHint();
+
+    // the mini player: shown or hidden by the settings and the state of the main window
+    void UpdateMiniPlayer();
+    void ShowMiniPlayerInstead();
+    bool IsMiniPlayerEnabled() const;
+
+    // the settings window (modeless, one instance), on the given page
+    void ShowSettings(SettingsDlg::Page page);
+    SettingsValues CollectSettings();
+    void ApplySettings(const SettingsValues& initial, const SettingsValues& values);
     
     void ConfigureDacpBrowser();
     void ConfigureSystemTray();
@@ -132,6 +145,8 @@ protected:
     void closeEvent(QCloseEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
 #else
@@ -178,7 +193,6 @@ private slots:
     void OnUpdateMMState();
     void OnOptions();
     void OnAbout();
-    void OnChangeAirport();
     void OnUpdateWidgets();
     void OnProgressInfo(int currentSeconds, int totalSeconds, QString connectedClient);
     void OnConnectionInfo(QString info);
@@ -192,15 +206,11 @@ private slots:
     void OnActivateWindow();
     void OnHideWindow();
     void OnSound();
+    void OnMiniPlayer();
+    void OnOpenLogFolder();
     void OnCheckForUpdates();
     void OnUpdateCheckFinished(int status, QString version, QString url, bool manual);
     void OnOpenUrl(QString url);
-
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-    void OnSettingTitleInfoView(int state);
-#else
-    void OnSettingTitleInfoView(Qt::CheckState state);
-#endif
 
 private:
     using ImageQueueItem = std::pair<QByteArray, std::string>;
@@ -227,6 +237,8 @@ private:
     std::shared_ptr<ToastActivationTarget> m_toastActivationTarget;
     std::atomic_bool                    m_dialogClosed{ false };
     bool                                m_shutdownDone{ false };
+    std::atomic_bool                    m_quitRequested{ false };   // a real quit: closing doesn't hide to the tray
+    bool                                m_sessionEnding{ false };   // Windows ends the session (GUI thread)
     std::atomic_bool                    m_remoteControlAvailable{ false };
     std::atomic_bool                    m_mediaControlEnabled{ true };
     std::atomic_bool                    m_raopRestartPending{ false };
@@ -241,65 +253,27 @@ private:
     DnsHandlePtr                        m_dacpBrowser;
     std::shared_ptr<RaopServer>         m_raopServer;
     std::unique_ptr<std::thread>        m_scheduler;
-    std::string                         m_shade;
 
     // Qt Widgets
-    // Menu
     // read about the Qt Object Model: https://doc.qt.io/qt-6/object.html
-    QPointer<QMenuBar>                  m_menuBar;
-
-    // Status Group
-    QPointer<QGroupBox>                 m_groupBoxStatus;
-    QPointer<QLabel>                    m_labelStatus;
-    QPointer<QLabel>                    m_labelConnectionInfo;
-    QPointer<QPushButton>               m_buttonMinimize;
-
-    // Airport Group
-    QPointer<QGroupBox>                 m_groupBoxAirport;
-    QPointer<QPushButton>               m_buttonChangeAirport;
-    QPointer<QLineEdit>                 m_editNameAirport;
-    QPointer<QLineEdit>                 m_editPasswordAirport;
-
-    // TitleInfo Group
-    std::recursive_mutex                m_mtxTitleInfo;
-    QPointer<QGroupBox>                 m_groupBoxTitleInfo;
-    QPointer<QCheckBox>                 m_checkboxEnabledTitleInfo;
-    QPointer<QLabel>                    m_imageAlbumArt;
-    QPixmap                             m_pixmapLogo;
-    QRect                               m_rectAlbumArt;
-    std::unique_ptr<QPixmap>            m_currentAlbumArt;
-    std::vector<unsigned char>          m_logoPng;          // PNG of m_pixmapLogo
-    std::vector<unsigned char>          m_currentArtPng;    // PNG of m_currentAlbumArt (encoded on the GUI thread)
-
-    QPointer<QVBoxLayout>               m_albumArtLayout;
-
-    QPointer<QLabel>                    m_labelProgessTimeTitleInfo;
+    QPointer<ui::TurntableView>         m_view;
+    QPointer<QMenu>                     m_moreMenu;
     QPointer<TimeLabel>                 m_labelTotalTimeTitleInfo;
-    QPointer<QProgressBar>              m_progressBarTitleInfo;
-    
-    QPointer<QLabel>                    m_labelArtistTitleInfo;
+    QPointer<QTimer>                    m_volumeTimer;
+
+    // track info (GUI thread; GetTrackInfo reads it on other threads)
+    std::recursive_mutex                m_mtxTitleInfo;
+    QImage                              m_currentArt;       // the decoded album art (null: none)
+    std::vector<unsigned char>          m_logoPng;          // PNG of the app icon (no album art)
+    std::vector<unsigned char>          m_currentArtPng;    // PNG of m_currentArt (encoded on the GUI thread)
+
     QString                             m_strCurrentArtist;
     QString                             m_strCurrentArtistInTray;
-
-    QPointer<QLabel>                    m_labelTrackTitleInfo;
     QString                             m_strCurrentTrack;
     QString                             m_strCurrentTrackInTray;
-
-    QPointer<QLabel>                    m_labelAlbumTitleInfo;
     QString                             m_strCurrentAlbum;
 
-    QPointer<QVBoxLayout>               m_titleInfoLayout;
-
-    // MultimediaControl Group
-    QPointer<QGroupBox>                 m_groupBoxMultimediaControl;
     const QIcon                         m_iconApp;
-    const QIcon                         m_iconPlay;
-    const QIcon                         m_iconPause;
-    QPointer<QPushButton>               m_buttonPreviousTrack;
-    QPointer<QPushButton>               m_buttonNextTrack;
-    QPointer<QPushButton>               m_buttonVolumeDown;
-    QPointer<QPushButton>               m_buttonVolumeUp;
-    QPointer<QPushButton>               m_buttonPlayPauseTrack;
 
     // Tray
     QPointer<QSystemTrayIcon>           m_systemTray;
@@ -308,8 +282,16 @@ private:
     QString                             m_connectedClient;      // GUI thread
     QString                             m_connectionInfo;       // GUI thread
 
-    // Sound dialog (modeless)
-    QPointer<QDialog>                   m_soundDlg;
+    // the settings window (modeless) and the settings it has applied so far
+    QPointer<SettingsDlg>               m_settingsDlg;
+    SettingsValues                      m_appliedSettings;
+
+    // the mini player
+    QPointer<ui::MiniPlayer>            m_miniPlayer;
+    bool                                m_miniPlayerManual{ false };    // asked for (button, tray): until the window is back
+    bool                                m_miniPlayerDismissed{ false }; // hidden by the user: until the window is back
+
+    QPointer<QAction>                   m_trayTrackInfoAction;
 
     // global instance handling
     QPointer<QSharedMemory>             m_instance;

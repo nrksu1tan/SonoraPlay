@@ -222,12 +222,6 @@ namespace Localization::Russian
 		case StringID::TOOLTIP_EXCLUSIVE_MODE:
 			return "Sonora Play занимает устройство целиком: другие приложения не смогут через него звучать,\nа громкость и звуковые эффекты Windows не применяются."s;
 
-		case StringID::LABEL_AIRPLAY2_LOSSLESS_ONLY:
-			return "Просить звук без потерь (ALAC, эксперимент)"s;
-
-		case StringID::TOOLTIP_AIRPLAY2_LOSSLESS_ONLY:
-			return "Сообщает iPhone, что по AirPlay 2 принимается только Apple Lossless, без AAC.\nЕсли после этого iPhone играет с задержкой около 2 секунд или не подключается, выключите.\nДействует со следующего подключения."s;
-
 		case StringID::LABEL_AIRPLAY2_PASSWORD_NOTE:
 			return "AirPlay 2 не работает с паролем: пока пароль задан, доступен только AirPlay 1."s;
 
@@ -368,6 +362,311 @@ namespace Localization::Russian
 
 		case StringID::CONNECTION_EXCLUSIVE:
 			return "монопольный режим"s;
+
+		//
+		// новый интерфейс
+		//
+		case StringID::STATUS_STARTING:
+			return "Запуск…"s;
+
+		case StringID::STATUS_PLAYING_FROM:
+			return "Воспроизведение с %1"s;
+
+		case StringID::NOW_PLAYING_WAITING:
+			return "Ожидание подключения"s;
+
+		case StringID::NOW_PLAYING_HINT:
+			return "На iPhone откройте Пункт управления, нажмите AirPlay и выберите «%1»."s;
+
+
+		case StringID::ACCESSIBLE_PROGRESS:
+			return "Позиция воспроизведения"s;
+
+		case StringID::ACCESSIBLE_VOLUME_LEVEL:
+			return "Громкость"s;
+
+		case StringID::HINT_CLOSE_TO_TRAY:
+			return "Sonora Play продолжает работать в трее. Выйти можно из меню значка."s;
+
+
+
+
+		case StringID::SECTION_ABOUT:
+			return "О программе"s;
+
+		case StringID::LABEL_REQUIRE_PASSWORD:
+			return "Требовать пароль"s;
+
+		case StringID::LABEL_SHOW_TRACK_INFO:
+			return "Показывать сведения о треке"s;
+
+		case StringID::SUBTITLE_SHOW_TRACK_INFO:
+			return "Название, исполнитель и обложка"s;
+
+		case StringID::LABEL_CONNECTION_DETAILS:
+			return "Показывать сведения о подключении"s;
+
+		case StringID::SUBTITLE_CONNECTION_DETAILS:
+			return "Версия AirPlay, кодек и формат"s;
+
+		case StringID::LABEL_MEDIA_CONTROLS:
+			return "Управлять источником"s;
+
+		case StringID::SUBTITLE_MEDIA_CONTROLS:
+			return "Пауза, переключение треков и громкость из Sonora Play и медиаклавишами"s;
+
+
+
+		case StringID::LATENCY_SHORT_MINIMAL:
+			return "Минимум"s;
+
+		case StringID::LATENCY_SHORT_BALANCED:
+			return "Баланс"s;
+
+		case StringID::LATENCY_SHORT_STABLE:
+			return "Стабильно"s;
+
+
+		case StringID::SWITCH_ON:
+			return "Вкл."s;
+
+		case StringID::SWITCH_OFF:
+			return "Откл."s;
+
+		case StringID::CROSSFEED_OFF:
+			return "Выкл."s;
+
+		case StringID::SUBTITLE_EQUALIZER:
+			return "10 полос от 31 Гц до 16 кГц"s;
+
+		case StringID::SUBTITLE_PREAMP:
+			return "Снижает уровень перед эквалайзером, чтобы усиленные полосы не искажались"s;
+
+		case StringID::EQ_HINT:
+			return "Эквалайзер действует на весь звук Sonora Play — и для AirPlay 1, и для AirPlay 2. Изменения слышны сразу."s;
+
+		case StringID::EQ_DISABLED:
+			return "Выключен"s;
+
+		case StringID::SUBTITLE_EQUALIZER_NAV:
+			return "10 полос, пресеты и предусиление"s;
+
+		case StringID::PAGE_RECEIVER:
+			return "Приёмник"s;
+
+		case StringID::PAGE_CONTROL:
+			return "Управление"s;
+
+		case StringID::PAGE_WINDOW:
+			return "Окно и мини-плеер"s;
+
+		case StringID::PAGE_SYSTEM:
+			return "Система"s;
+
+		case StringID::GROUP_CONNECTION:
+			return "Подключение"s;
+
+		case StringID::GROUP_NETWORK:
+			return "Сеть"s;
+
+		case StringID::GROUP_OUTPUT:
+			return "Вывод звука"s;
+
+		case StringID::GROUP_PROCESSING:
+			return "Обработка"s;
+
+		case StringID::GROUP_TRAY:
+			return "Системный трей"s;
+
+		case StringID::GROUP_MAIN_WINDOW:
+			return "Главное окно"s;
+
+		case StringID::GROUP_STARTUP:
+			return "Запуск"s;
+
+		case StringID::GROUP_UPDATES_LANGUAGE:
+			return "Обновления и язык"s;
+
+		case StringID::GROUP_DIAGNOSTICS:
+			return "Диагностика"s;
+
+		case StringID::SUBTITLE_AIRPLAY_NAME:
+			return "Под этим именем компьютер виден в списке AirPlay на iPhone, iPad и Mac"s;
+
+		case StringID::SUBTITLE_REQUIRE_PASSWORD:
+			return "Перед воспроизведением нужно ввести пароль"s;
+
+		case StringID::SUBTITLE_PASSWORD:
+			return "Запрашивается при подключении"s;
+
+		case StringID::SUBTITLE_PASSWORD_EMPTY:
+			return "Введите пароль, иначе защита не включится"s;
+
+		case StringID::SUBTITLE_AIRPLAY2:
+			return "Буферизованный звук с iOS 11, macOS 10.13 и новее. AirPlay 1 работает всегда"s;
+
+		case StringID::SUBTITLE_AIRPLAY2_UNAVAILABLE:
+			return "Недоступно в этой сборке (нет FFmpeg)"s;
+
+		case StringID::SUBTITLE_DNS_SD:
+			return "Как приёмник объявляет себя в сети"s;
+
+		case StringID::SUBTITLE_SOUND_DEVICE:
+			return "Куда выводится звук"s;
+
+		case StringID::SUBTITLE_START_BUFFER:
+			return "Сколько звука накапливается перед началом воспроизведения"s;
+
+		case StringID::LABEL_LATENCY_MODE:
+			return "Режим"s;
+
+		case StringID::LABEL_SMTC:
+			return "Медиапанель Windows"s;
+
+		case StringID::SUBTITLE_SMTC:
+			return "Трек и кнопки в панели громкости и на экране блокировки"s;
+
+		case StringID::SUBTITLE_TRAY_ICON:
+			return "После закрытия окна Sonora Play продолжает работать в трее"s;
+
+		case StringID::SUBTITLE_TRAY_TRACK_INFO:
+			return "Уведомление о каждом новом треке, пока окно скрыто"s;
+
+		case StringID::LABEL_THEME:
+			return "Тема"s;
+
+		case StringID::THEME_SYSTEM:
+			return "Как в Windows"s;
+
+		case StringID::THEME_LIGHT:
+			return "Светлая"s;
+
+		case StringID::THEME_DARK:
+			return "Тёмная"s;
+
+		case StringID::SUBTITLE_THEME:
+			return "Светлая, тёмная или как в Windows"s;
+
+		case StringID::SUBTITLE_KEEP_STICKY:
+			return "Главное окно остаётся над другими окнами"s;
+
+		case StringID::LABEL_SPIN_RECORD:
+			return "Вращать пластинку"s;
+
+		case StringID::SUBTITLE_SPIN_RECORD:
+			return "Пластинка крутится, пока играет музыка"s;
+
+		case StringID::LABEL_MINI_PLAYER:
+			return "Мини-плеер"s;
+
+		case StringID::SUBTITLE_MINI_PLAYER:
+			return "Маленький плеер в углу экрана поверх всех окон"s;
+
+		case StringID::LABEL_MINI_CORNER:
+			return "Угол экрана"s;
+
+		case StringID::SUBTITLE_MINI_CORNER:
+			return "Мини-плеер можно перетащить в другой угол мышью"s;
+
+		case StringID::CORNER_TOP_LEFT:
+			return "Слева сверху"s;
+
+		case StringID::CORNER_TOP_RIGHT:
+			return "Справа сверху"s;
+
+		case StringID::CORNER_BOTTOM_LEFT:
+			return "Слева снизу"s;
+
+		case StringID::CORNER_BOTTOM_RIGHT:
+			return "Справа снизу"s;
+
+		case StringID::LABEL_MINI_WHEN:
+			return "Показывать сам"s;
+
+		case StringID::SUBTITLE_MINI_WHEN:
+			return "Пока подключено устройство"s;
+
+		case StringID::MINI_WHEN_MINIMIZED:
+			return "Когда главное окно свёрнуто"s;
+
+		case StringID::MINI_WHEN_ALWAYS:
+			return "Всегда"s;
+
+		case StringID::MINI_WHEN_MANUALLY:
+			return "Нет, только по кнопке"s;
+
+		case StringID::SUBTITLE_AUTOSTART:
+			return "Запускается в трее после входа в систему"s;
+
+		case StringID::SUBTITLE_START_MINIMIZED:
+			return "Запускается без открытия окна"s;
+
+		case StringID::SUBTITLE_CHECK_UPDATES:
+			return "Уведомление о выходе новой версии"s;
+
+		case StringID::SUBTITLE_LANGUAGE:
+			return "Применится после перезапуска"s;
+
+		case StringID::SUBTITLE_LOG_TO_FILE:
+			return "Помогает найти причину проблем"s;
+
+		case StringID::LABEL_LOG_FOLDER:
+			return "Файл журнала"s;
+
+		case StringID::SUBTITLE_LOG_FOLDER:
+			return "SonoraPlay.log в папке пользователя"s;
+
+		case StringID::BUTTON_OPEN_FOLDER:
+			return "Открыть папку"s;
+
+		case StringID::SEARCH_PLACEHOLDER:
+			return "Найти параметр"s;
+
+		case StringID::SEARCH_TITLE:
+			return "Поиск"s;
+
+		case StringID::SEARCH_FOUND:
+			return "Найдено: %1"s;
+
+		case StringID::SEARCH_NOTHING_FOUND:
+			return "Ничего не найдено. Попробуйте другое слово."s;
+
+		case StringID::ABOUT_PROJECT_PAGE:
+			return "Страница проекта"s;
+
+		case StringID::ABOUT_PROTOCOLS:
+			return "Протоколы"s;
+
+		case StringID::ABOUT_PROTOCOLS_VALUE:
+			return "AirPlay 1 и AirPlay 2"s;
+
+		case StringID::ABOUT_BASED_ON:
+			return "Основано на"s;
+
+		case StringID::SHOW_PASSWORD:
+			return "Показать пароль"s;
+
+		case StringID::UNIT_MS:
+			return "мс"s;
+
+		case StringID::BUTTON_SETTINGS:
+			return "Настройки"s;
+
+		case StringID::BUTTON_SOUND_EQ:
+			return "Звук и эквалайзер"s;
+
+		case StringID::BUTTON_MINI_PLAYER:
+			return "Мини-плеер"s;
+
+		case StringID::MINI_OPEN:
+			return "Открыть Sonora Play"s;
+
+		case StringID::MINI_HIDE:
+			return "Скрыть мини-плеер"s;
+
+		case StringID::ACCESSIBLE_RECORD:
+			return "Пластинка"s;
+
 		}
 		return English::GetString(id);
 	}

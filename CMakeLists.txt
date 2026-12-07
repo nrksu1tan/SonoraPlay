@@ -94,18 +94,33 @@ set(LOCALIZATION_SOURCES    app/localization/LanguageManager.cpp
                             app/localization/Catalan.cpp
                             app/localization/Russian.cpp)
 
+# the look of the app: theme, style, icons and the custom widgets
+set(UI_SOURCES  app/ui/Theme.cpp
+                app/ui/Style.cpp
+                app/ui/Graphics.cpp
+                app/ui/Icons.cpp
+                app/ui/AppIcon.cpp
+                app/ui/Controls.cpp
+                app/ui/Grouped.cpp
+                app/ui/Record.cpp
+                app/ui/TurntableView.cpp
+                app/ui/MiniPlayer.cpp)
+
 set(APP_SOURCES app/main.cpp
                 app/MainDlg.cpp
                 app/DacpService.cpp
                 app/TimeLabel.cpp
                 app/AppSettings.cpp
-                app/SoundDlg.cpp
+                app/SoundSettings.cpp
+                app/SettingsDlg.cpp
+                app/UiPreview.cpp
                 app/UpdateChecker.cpp
                 app/WindowsMultimediaStateReceiver.cpp
+                ${UI_SOURCES}
                 ${LOCALIZATION_SOURCES})
 
-# the Windows resource file (icon, version info) and the Qt resources
-set(APP_RESOURCE app/SonoraPlay.rc res/resource.qrc)
+# the Windows resource file (icon, version info); the look is drawn in code (app/ui)
+set(APP_RESOURCE app/SonoraPlay.rc)
 
 add_executable(SonoraPlay ${APP_SOURCES} ${APP_RESOURCE})
 
@@ -127,6 +142,8 @@ if (MSVC)
 endif()
 
 target_link_libraries(SonoraPlay PRIVATE SonoraLib)
+# the app's own headers ("ui/Theme.h", ...)
+target_include_directories(SonoraPlay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
 # the app's version (About dialog, update check, .rc version info)
 target_compile_definitions(SonoraPlay PRIVATE SONORA_VERSION="${PROJECT_VERSION}"
     SONORA_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} SONORA_VERSION_MINOR=${PROJECT_VERSION_MINOR}
@@ -136,7 +153,7 @@ target_link_libraries(SonoraPlay PRIVATE spdlog::spdlog spdlog::spdlog_header_on
 target_link_libraries(SonoraPlay PRIVATE Sockpp::sockpp-static)
 target_link_libraries(SonoraPlay PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
 target_link_libraries(SonoraPlay PRIVATE unofficial::wintoast::wintoast)
-target_link_libraries(SonoraPlay PRIVATE windowsapp winhttp)
+target_link_libraries(SonoraPlay PRIVATE windowsapp winhttp dwmapi)
 
 # Unit testing (BUILD_TESTING comes from CTest, ON by default; -DBUILD_TESTING=OFF skips the tests)
 include(CTest)

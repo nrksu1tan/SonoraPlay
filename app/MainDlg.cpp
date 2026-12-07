@@ -11,12 +11,19 @@
 #include <QSlider>
 #include <QComboBox>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QStringList>
 #include <QUrl>
 #include <QBuffer>
 #include <QFile>
 #include <QCloseEvent>
+#include <QContextMenuEvent>
+#include <QDir>
+#include <QFileInfo>
 #include <QScopeGuard>
+#include <QShortcut>
+#include <QKeySequence>
+#include <QVBoxLayout>
 #if QT_CONFIG(sessionmanager)
 #include <QSessionManager>
 #endif
@@ -30,13 +37,23 @@
 #include "audio/PlaySound.h"
 #include "AppInfo.h"
 #include "AppSettings.h"
-#include "SoundDlg.h"
+#include "SettingsDlg.h"
 #include "UpdateChecker.h"
+#include "ui/AppIcon.h"
+#include "ui/Controls.h"
+#include "ui/Icons.h"
+#include "ui/MiniPlayer.h"
+#include "ui/Style.h"
+#include "ui/Theme.h"
+#include "ui/TurntableView.h"
 #include <time.h>
 #include <algorithm>
 #include <cstring>
+#include <cmath>
+#include <utility>
 
 #include <wintoastlib.h>
+#include <shellapi.h>
 
 using namespace std;
 using namespace literals;
@@ -106,17 +123,16 @@ private:
 
 namespace
 {
-    // GUI thread only (QPixmap)
-    vector<unsigned char> EncodePng(const QPixmap& pixmap)
+    vector<unsigned char> EncodePng(const QImage& image)
     {
         vector<unsigned char> result;
 
-        if (!pixmap.isNull())
+        if (!image.isNull())
         {
             QByteArray array;
             QBuffer buffer(&array);
 
-            if (buffer.open(QIODevice::WriteOnly) && pixmap.save(&buffer, "PNG", 100))
+            if (buffer.open(QIODevice::WriteOnly) && image.save(&buffer, "PNG", 100))
             {
                 result.assign(array.constData(), array.constData() + array.size());
             }
@@ -161,9 +177,68 @@ namespace
         return result;
     }
 
-    QString EscapeHtml(const QString& text)
+    // "AirPlay 2 | buffered (TCP) | ALAC 48000 Hz, 24-bit, 2 ch -> ... | ..." -> "AirPlay 2 · ALAC 48 kHz · 24-bit"
+    QString CompactConnectionInfo(const QString& info)
     {
-        return text.toHtmlEscaped();
+        const QStringList parts = info.split(QStringLiteral(" | "), Qt::SkipEmptyParts);
+
+        if (parts.isEmpty())
+        {
+            return {};
+        }
+        const QString dot = QStringLiteral(" \u00B7 ");
+
+        // "AirPlay 1 (RAOP)" -> "AirPlay 1"
+        QString protocol = parts.front();
+        const qsizetype bracket = protocol.indexOf(QStringLiteral(" ("));
+
+        if (bracket > 0)
+        {
+            protocol.truncate(bracket);
+        }
+        QString result = protocol;
+
+        for (int i = 1; i < parts.size(); ++i)
+        {
+            if (!parts[i].contains(QStringLiteral(" Hz")))
+            {
+                continue;
+            }
+            // "ALAC 48000 Hz, 24-bit, 2 ch -> 48000 Hz 24-bit" / "... (announced)"
+            QString format = parts[i].section(QStringLiteral(" -> "), 0, 0);
+            const qsizetype announced = format.indexOf(QStringLiteral(" ("));
+
+            if (announced > 0)
+            {
+                format.truncate(announced);
+            }
+            const QStringList fields = format.split(QStringLiteral(", "), Qt::SkipEmptyParts);
+
+            if (fields.isEmpty())
+            {
+                break;
+            }
+            // "ALAC 48000 Hz" -> "ALAC 48 kHz"
+            const QStringList codecAndRate = fields.front().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            QString codec = codecAndRate.value(0);
+            bool ok = false;
+            const int rate = codecAndRate.value(1).toInt(&ok);
+
+            if (ok && rate > 0)
+            {
+                const QString kHz = rate % 1000 == 0 ? QString::number(rate / 1000) : QString::number(rate / 1000., 'f', 1);
+                codec += QStringLiteral(" ") + kHz + QStringLiteral(" kHz");
+            }
+            result += dot + codec;
+
+            // the bit depth tells something for lossless audio only
+            if (fields.size() > 1 && !codecAndRate.value(0).startsWith(QStringLiteral("AAC")))
+            {
+                result += dot + fields[1];
+            }
+            break;
+        }
+        return result;
     }
 }
 
@@ -179,9 +254,7 @@ MainDlg::MainDlg(QApplication* app,
     , m_startInBackground{ startInBackground }
     , m_dnsSD{ MakeShared<DnsSD>(VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(config).value_or(false)) }
     , m_saveConfig{ std::move(saveConfig) }
-    , m_iconApp{ ":/SonoraPlay.ico" }
-    , m_iconPlay{ ":/play.png" }
-    , m_iconPause{ ":/pause.png" }
+    , m_iconApp{ ui::AppIcon::Icon() }
     , m_multimediaStateReceiver { std::move(multimediaStateReceiver) }
     , m_asyncTasks{ 5, true }
 {
@@ -276,37 +349,9 @@ MainDlg::MainDlg(QApplication* app,
     }
     spdlog::info("DnsSD uses Bonjour: {}", m_dnsSD->UsesAppleBonjour() ? "yes" : "no");
 
-    {
-        const QColor col = palette().color(QPalette::ColorRole::Window);
-        int r = 0;
-        int g = 0;
-        int b = 0;
-        col.getRgb(&r, &g, &b);
+    // the album art without a sender (Windows media overlay): the app icon
+    m_logoPng = EncodePng(ui::AppIcon::Render(256));
 
-        if (r < 100 && g < 100 && b < 100)
-        {
-            m_shade = "_light"s;
-        }
-    }
-
-    // pre-create pixmap logo
-    {
-        QImage surface(tr(":/AdShadow.png"));
-
-        const QSize rectClient = surface.size();
-        m_rectAlbumArt = QRect(3, 3, rectClient.width() - 11, rectClient.height() - 12);
-
-        const QPixmap pm(":/SonoraPlay.png");
-        QPainter painter(&surface);
-
-        painter.setRenderHint(QPainter::RenderHint::Antialiasing);
-        painter.setBrush(palette().color(QPalette::ColorRole::Button));
-        painter.drawRoundedRect(m_rectAlbumArt, 8, 8);
-        painter.drawPixmap(m_rectAlbumArt, pm.scaled(m_rectAlbumArt.width(), m_rectAlbumArt.height()));
-        painter.end();
-        m_pixmapLogo = QPixmap::fromImage(surface);
-        m_logoPng = EncodePng(m_pixmapLogo);
-    }
     m_currentVolume = VariantValue::Key("Volume").Get<int64_t>(m_config);
 
     // create signal/slot connections
@@ -332,31 +377,36 @@ MainDlg::MainDlg(QApplication* app,
 
 #if QT_CONFIG(sessionmanager)
     // Windows session end (logoff, shutdown, restart): we might be killed without any further notice
-    connect(m_app, &QGuiApplication::commitDataRequest, this, [this](QSessionManager&) { PersistSettings(); });
+    connect(m_app, &QGuiApplication::commitDataRequest, this, [this](QSessionManager&)
+        {
+            // (closing the window quits now, instead of hiding it in the tray)
+            m_sessionEnding = true;
+            PersistSettings();
+        });
 #endif
 
     m_toastActivationTarget = make_shared<ToastActivationTarget>(this);
 
-    setWindowIcon(QIcon(":/SonoraPlay.png"));
+    setWindowIcon(m_iconApp);
     setWindowTitle(m_strConfigName.empty() ? ToQString(AppInfo::Name) :
         ToQString(AppInfo::Name) + QStringLiteral(" (") + QString::fromStdString(m_strConfigName) + QStringLiteral(")"));
 
-    CreateMenuBar();
-    WidgetCreateStatusGroup();
-    WidgetCreateAirportGroup();
-    WidgetCreateTitleInfoGroup();
-    WidgetCreateMultimediaControlGroup();
+    // the window is a turntable; the settings, the sound and the mini player are behind its buttons
+    CreateTurntableView();
+    CreateMoreMenu();
+    CreateMiniPlayer();
 
-    QPointer<QVBoxLayout> mainLayout = new QVBoxLayout;
+    QVBoxLayout* mainLayout = new QVBoxLayout(this);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(0);
+    mainLayout->addWidget(m_view);
 
-    mainLayout->setMenuBar(m_menuBar);
-    mainLayout->addWidget(m_groupBoxStatus);
-    mainLayout->addWidget(m_groupBoxAirport);
-    mainLayout->addWidget(m_groupBoxTitleInfo);
-    mainLayout->addWidget(m_groupBoxMultimediaControl);
+    setMinimumSize(m_view->minimumSizeHint());
+    resize(m_view->sizeHint());
 
-    setLayout(mainLayout);
-    mainLayout->setParent(this);
+    // the frame follows the theme
+    ui::Theme::Instance().RegisterWindow(this);
+
     auto geometry = VariantValue::Key("WindowGeometry").TryGet<vector<BYTE>>(m_config);
 
     // restore Window Geometry
@@ -434,6 +484,18 @@ void MainDlg::Shutdown() noexcept
     {
         return;
     }
+    // the settings window has its last word first (a text field which is still being edited, the equalizer)
+    try
+    {
+        if (m_settingsDlg)
+        {
+            m_settingsDlg->close();
+        }
+        delete m_settingsDlg.data();
+    }
+    catch (...)
+    {
+    }
     m_shutdownDone = true;
 
     spdlog::info("Main Dialog: shutting down");
@@ -444,17 +506,8 @@ void MainDlg::Shutdown() noexcept
         m_updateChecker->Stop();
     }
 
-    // the sound dialog stores a pending change when it's closed
-    try
-    {
-        if (m_soundDlg)
-        {
-            m_soundDlg->close();
-        }
-    }
-    catch (...)
-    {
-    }
+    // (a top-level window without a parent)
+    delete m_miniPlayer.data();
 
     // save the settings first: at session end we might be terminated at any time
     try
@@ -885,315 +938,394 @@ void MainDlg::RunScheduler() noexcept
     }
 }
 
-void MainDlg::CreateMenuBar()
+void MainDlg::CreateTurntableView()
 {
-    m_menuBar = new QMenuBar;
-    
-    QPointer<QMenu> fileMenu = new QMenu(GetString(StringID::MENU_FILE), this);
+    m_view = new ui::TurntableView(this);
 
-    const auto strQuit = GetString(StringID::MENU_QUIT);
-    const auto strMinimize = GetString(StringID::MENU_MINIMIZE);
+    m_labelTotalTimeTitleInfo = new TimeLabel(m_config, TimeLabel::undefinedTimeLabel);
+    m_view->SetRemainingLabel(m_labelTotalTimeTitleInfo);
+    m_view->SetAccessibleTexts(GetString(StringID::ACCESSIBLE_PROGRESS), GetString(StringID::ACCESSIBLE_VOLUME_LEVEL),
+        GetString(StringID::ACCESSIBLE_RECORD));
+    m_view->SetButtonTexts(GetString(StringID::BUTTON_SOUND_EQ), GetString(StringID::BUTTON_SETTINGS), GetString(StringID::BUTTON_MINI_PLAYER));
+    m_view->SetSpinEnabled(VariantValue::Key("SpinRecord").TryGet<bool>(m_config).value_or(true));
 
-    const QKeySequence quitShortcutSequence(QKeySequence::StandardKey::Close);
-    fileMenu->addAction(QIcon(QString::fromStdString(":/minimize"s + m_shade + "-16.ico"s)), strMinimize, this, &MainDlg::Minimize);
-    fileMenu->addAction(QIcon(QString::fromStdString(":/exit"s + m_shade + "-16.ico"s)), strQuit, this, &MainDlg::OnQuit, quitShortcutSequence);
+    //
+    // https://openairplay.github.io/airplay-spec/audio/remote_control.html
+    //
+    connect(m_view->PreviousButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("previtem"s); });
+    connect(m_view->NextButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("nextitem"s); });
+    connect(m_view->PlayPauseButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("playpause"s); });
+    connect(m_view->SoundButton(), &QAbstractButton::clicked, this, &MainDlg::OnSound);
+    connect(m_view->SettingsButton(), &QAbstractButton::clicked, this, &MainDlg::OnOptions);
+    connect(m_view->MiniPlayerButton(), &QAbstractButton::clicked, this, &MainDlg::OnMiniPlayer);
 
-    QPointer<QMenu> editMenu = new QMenu(GetString(StringID::MENU_EDIT), this);
-    editMenu->addAction(QIcon(QString::fromStdString(":/settings"s + m_shade + "-16.ico"s)), GetString(StringID::MENU_OPTIONS), this, &MainDlg::OnOptions);
-    editMenu->addAction(GetString(StringID::MENU_SOUND), this, &MainDlg::OnSound);
+    // the volume slider: the sender steps to the level ("Volume": -30000..0)
+    connect(m_view, &ui::TurntableView::VolumeRequested, this, [this](qreal level)
+        {
+            const double volume = std::clamp(static_cast<double>(level), 0., 1.) * 30000. - 30000.;
+            SetVolume(pow(10.0, volume * 0.00005));
+        });
 
-    QPointer<QMenu> helpMenu = new QMenu(GetString(StringID::MENU_HELP), this);
-    helpMenu->addAction(GetString(StringID::MENU_CHECK_UPDATES), this, &MainDlg::OnCheckForUpdates);
-    helpMenu->addSeparator();
-    helpMenu->addAction(QIcon(QString::fromStdString(":/info"s + m_shade + "-16.ico"s)),GetString( StringID::MENU_ABOUT), this, &MainDlg::OnAbout);
+    m_view->SetStatus(ui::TurntableView::Status::Starting, GetString(StringID::STATUS_STARTING));
+    m_view->SetRemoteControlAvailable(false);
+    UpdateMultimediaControlAccessibleNames();
 
-    m_menuBar->addMenu(fileMenu);
-    m_menuBar->addMenu(editMenu);
-    m_menuBar->addMenu(helpMenu);
+    // the level of the sender's volume (while the window is shown)
+    m_volumeTimer = new QTimer(this);
+    m_volumeTimer->setInterval(300);
+    connect(m_volumeTimer, &QTimer::timeout, this, [this]() { UpdateVolumeLevel(); });
 }
 
-void MainDlg::WidgetCreateStatusGroup()
+// the mini player: created right away (hidden), shown by UpdateMiniPlayer
+void MainDlg::CreateMiniPlayer()
 {
-    const QColor col = palette().color(QPalette::ColorRole::Highlight);
-    int r = 0;
-    int g = 0;
-    int b = 0;
-    col.getRgb(&r, &g, &b);
+    m_miniPlayer = new ui::MiniPlayer;
+    m_miniPlayer->setWindowTitle(windowTitle());
+    m_miniPlayer->SetTexts(GetString(StringID::MINI_OPEN), GetString(StringID::MINI_HIDE));
+    m_miniPlayer->SetSpinEnabled(VariantValue::Key("SpinRecord").TryGet<bool>(m_config).value_or(true));
+    m_miniPlayer->SetCorner(static_cast<ui::ScreenCorner>(std::clamp(VariantValue::Key("MiniPlayerCorner").TryGet<int>(m_config).value_or(3), 0, 3)), this);
+    m_miniPlayer->SetRemoteControlAvailable(false);
 
-    QPointer<QHBoxLayout> layout = new QHBoxLayout;
+    m_miniPlayer->PreviousButton()->setAccessibleName(GetString(StringID::ACCESSIBLE_PREV_TRACK));
+    m_miniPlayer->NextButton()->setAccessibleName(GetString(StringID::ACCESSIBLE_NEXT_TRACK));
 
-    QPointer<QVBoxLayout> statusLayout = new QVBoxLayout;
-    statusLayout->setSpacing(2);
+    connect(m_miniPlayer->PreviousButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("previtem"s); });
+    connect(m_miniPlayer->NextButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("nextitem"s); });
+    connect(m_miniPlayer->PlayPauseButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("playpause"s); });
 
-    m_labelStatus = new QLabel;
-    statusLayout->addWidget(m_labelStatus);
+    // back to the main window
+    connect(m_miniPlayer, &ui::MiniPlayer::OpenRequested, this, [this]()
+        {
+            m_miniPlayerManual = false;
+            OnActivateWindow();
+        });
 
-    // optional details about the current connection (AirPlay version, codec, ...)
-    m_labelConnectionInfo = new QLabel;
-    m_labelConnectionInfo->setWordWrap(true);
-    m_labelConnectionInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    QFont infoFont = m_labelConnectionInfo->font();
-    infoFont.setPointSizeF(infoFont.pointSizeF() * 0.9);
-    m_labelConnectionInfo->setFont(infoFont);
-    m_labelConnectionInfo->setForegroundRole(QPalette::ColorRole::PlaceholderText);
-    m_labelConnectionInfo->setVisible(false);
-    statusLayout->addWidget(m_labelConnectionInfo);
+    // "Hide the mini player": until the main window is back
+    connect(m_miniPlayer, &ui::MiniPlayer::HideRequested, this, [this]()
+        {
+            m_miniPlayerManual = false;
+            m_miniPlayerDismissed = true;
+            UpdateMiniPlayer();
 
-    layout->addLayout(statusLayout, 2);
+            if (m_isHidden && !CanHideToTray())
+            {
+                // nothing would be left to bring Sonora Play back
+                showMinimized();
+            }
+        });
 
-    m_buttonMinimize = new QPushButton(QIcon(":/minimize.png"), tr(""));
-    m_buttonMinimize->setFlat(true);
-    
-    m_buttonMinimize->setStyleSheet(QString::fromStdString("QPushButton { background-color: transparent; border: 0px }"s +
-        "QPushButton:hover { background-color: rgba("s + 
-        to_string(r) + ","s +
-        to_string(g) + ","s +
-        to_string(b) + ",0.2) }"s));
+    // dragged into another corner
+    connect(m_miniPlayer, &ui::MiniPlayer::CornerChanged, this, [this](ui::ScreenCorner corner)
+        {
+            const int value = static_cast<int>(corner);
+            VariantValue::Key("MiniPlayerCorner").Set(m_config, value);
+            m_appliedSettings.miniPlayerCorner = value;
 
-    m_buttonMinimize->setToolTip(GetString(StringID::LABEL_MINIMIZE));
-
-    connect(m_buttonMinimize, &QPushButton::clicked, [this]() { Minimize(); });
-
-    layout->addWidget(m_buttonMinimize);
-
-    m_groupBoxStatus = new QGroupBox;
-    m_groupBoxStatus->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Fixed);
-    m_groupBoxStatus->setLayout(layout);
+            if (m_settingsDlg)
+            {
+                m_settingsDlg->SetMiniPlayerCorner(value);
+            }
+            PersistSettings();
+        });
+    UpdateNowPlaying();
 }
 
-void MainDlg::WidgetCreateAirportGroup()
+bool MainDlg::IsMiniPlayerEnabled() const
 {
-    QPointer<QFormLayout> formLayout = new QFormLayout;
-
-    m_editNameAirport = new QLineEdit;
-    m_editNameAirport->setReadOnly(true);
-    formLayout->addRow(new QLabel(GetString(StringID::LABEL_AIRPORT_NAME)), m_editNameAirport);
-
-    m_editPasswordAirport = new QLineEdit;
-    m_editPasswordAirport->setReadOnly(true);
-    m_editPasswordAirport->setEchoMode(QLineEdit::Password);
-    formLayout->addRow(new QLabel(GetString(StringID::LABEL_AIRPORT_PASSWORD)), m_editPasswordAirport);
-
-    QPointer<QHBoxLayout> layout = new QHBoxLayout;
-    layout->addLayout(formLayout);
-
-    m_buttonChangeAirport = new QPushButton(GetString(StringID::LABEL_AIRPORT_CHANGE));
-    connect(m_buttonChangeAirport, &QPushButton::clicked, this, &MainDlg::OnChangeAirport);
-
-    m_buttonChangeAirport->setSizePolicy(QSizePolicy::Policy::Fixed, QSizePolicy::Policy::Expanding);
-    layout->addWidget(m_buttonChangeAirport);
-
-    m_groupBoxAirport = new QGroupBox;
-    m_groupBoxAirport->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Fixed);
-    m_groupBoxAirport->setLayout(layout);
+    return VariantValue::Key("MiniPlayer").TryGet<bool>(m_config).value_or(true);
 }
 
-void MainDlg::WidgetCreateTitleInfoGroup()
+// GUI thread: shows the mini player, or hides it
+//  - the button "Mini player" (or the tray menu): until the main window is back
+//  - by itself, while a sender is connected: when the main window is minimized (or in the tray), or always
+void MainDlg::UpdateMiniPlayer()
+{
+    if (!m_miniPlayer)
+    {
+        return;
+    }
+    const bool enabled = IsMiniPlayerEnabled() && !m_dialogClosed && !m_shutdownDone;
+    const auto mode = static_cast<MiniPlayerMode>(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0));
+    const bool session = !m_connectedClient.isEmpty();
+    const bool mainHidden = m_isHidden || isMinimized() || !isVisible();
+
+    bool show = false;
+
+    if (enabled)
+    {
+        if (m_miniPlayerManual)
+        {
+            show = true;
+        }
+        else if (session && !m_miniPlayerDismissed)
+        {
+            show = mode == MiniPlayerMode::Always || (mode == MiniPlayerMode::WhenMinimized && mainHidden);
+        }
+    }
+    if (m_view)
+    {
+        m_view->MiniPlayerButton()->setVisible(IsMiniPlayerEnabled());
+    }
+    if (show && !m_miniPlayer->isVisible())
+    {
+        m_miniPlayer->PlaceInCorner(false);
+        m_miniPlayer->show();
+    }
+    else if (!show && m_miniPlayer->isVisible())
+    {
+        m_miniPlayer->hide();
+    }
+}
+
+// the button "Mini player": the main window goes, the mini player comes
+void MainDlg::OnMiniPlayer()
+{
+    if (m_dialogClosed || !m_miniPlayer)
+    {
+        return;
+    }
+    if (!IsMiniPlayerEnabled())
+    {
+        // (the tray menu offers it anyway: the setting is switched on)
+        VariantValue::Key("MiniPlayer").Set(m_config, true);
+        m_appliedSettings.miniPlayer = true;
+        PersistSettings();
+    }
+    m_miniPlayerManual = true;
+    m_miniPlayerDismissed = false;
+    ShowMiniPlayerInstead();
+}
+
+void MainDlg::ShowMiniPlayerInstead()
+{
+    StoreWindowGeometry(false);
+    UpdateMiniPlayer();
+
+    // (the mini player brings it back)
+    hide();
+    UpdateMiniPlayer();
+}
+
+// the menu of the window (right click, F10): everything that isn't a button, with the shortcuts
+void MainDlg::CreateMoreMenu()
+{
+    m_moreMenu = new QMenu(this);
+
+    const auto add = [this](ui::Glyph glyph, const QString& text, const QList<QKeySequence>& shortcuts, auto slot) -> QAction*
+    {
+        QAction* action = m_moreMenu->addAction(ui::Icons::Icon(glyph), text);
+        action->setShortcuts(shortcuts);
+        action->setShortcutContext(Qt::WindowShortcut);
+        connect(action, &QAction::triggered, this, slot);
+
+        // (the shortcuts work in the main window, also while the menu is closed)
+        addAction(action);
+        return action;
+    };
+    add(ui::Glyph::Gear, GetString(StringID::BUTTON_SETTINGS), { QKeySequence(Qt::CTRL | Qt::Key_Comma) }, &MainDlg::OnOptions);
+    add(ui::Glyph::Equalizer, GetString(StringID::BUTTON_SOUND_EQ), { QKeySequence(Qt::CTRL | Qt::Key_E) }, &MainDlg::OnSound);
+    add(ui::Glyph::MiniPlayer, GetString(StringID::BUTTON_MINI_PLAYER), { QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M) }, &MainDlg::OnMiniPlayer);
+    m_moreMenu->addSeparator();
+    add(ui::Glyph::MinimizeToTray, GetString(StringID::MENU_MINIMIZE), { QKeySequence(Qt::CTRL | Qt::Key_M) }, &MainDlg::Minimize);
+    add(ui::Glyph::Update, GetString(StringID::MENU_CHECK_UPDATES), {}, &MainDlg::OnCheckForUpdates);
+    add(ui::Glyph::InfoCircle, GetString(StringID::MENU_ABOUT), { QKeySequence(Qt::Key_F1) }, &MainDlg::OnAbout);
+    m_moreMenu->addSeparator();
+
+    // (Ctrl+Q is shown in the menu, Ctrl+F4 and Ctrl+W work as before)
+    QList<QKeySequence> quitShortcuts{ QKeySequence(Qt::CTRL | Qt::Key_Q) };
+    quitShortcuts.append(QKeySequence::keyBindings(QKeySequence::StandardKey::Close));
+    add(ui::Glyph::Power, GetString(StringID::MENU_QUIT), quitShortcuts, &MainDlg::OnQuit);
+
+    // the menu bar is gone: F10 and the mnemonics of its menus ("&File", ...) open the menu
+    const auto addOpener = [this](const QKeySequence& sequence)
+    {
+        if (!sequence.isEmpty())
+        {
+            auto* shortcut = new QShortcut(sequence, this);
+            connect(shortcut, &QShortcut::activated, this, [this]()
+                {
+                    // below the button "Settings"
+                    QWidget* anchor = m_view ? static_cast<QWidget*>(m_view->SettingsButton()) : this;
+                    ShowMoreMenu(anchor->mapToGlobal(QPoint(0, anchor->height() + 4)), true);
+                });
+        }
+    };
+    addOpener(QKeySequence(Qt::Key_F10));
+
+    for (const int id : { StringID::MENU_FILE, StringID::MENU_EDIT, StringID::MENU_HELP })
+    {
+        addOpener(QKeySequence::mnemonic(GetString(id)));
+    }
+}
+
+void MainDlg::ShowMoreMenu(const QPoint& globalPos, bool byKeyboard)
+{
+    if (!m_moreMenu || m_dialogClosed)
+    {
+        return;
+    }
+    m_moreMenu->ensurePolished();
+
+    if (byKeyboard)
+    {
+        const auto actions = m_moreMenu->actions();
+
+        if (!actions.isEmpty())
+        {
+            m_moreMenu->setActiveAction(actions.front());
+        }
+    }
+    // (the menu has a transparent margin for its shadow, except in high contrast mode)
+    const int shadow = ui::Theme::Instance().IsHighContrast() ? 0 : ui::Style::MenuShadow;
+    m_moreMenu->popup(globalPos - QPoint(shadow, shadow));
+}
+
+void MainDlg::contextMenuEvent(QContextMenuEvent* event)
+{
+    const bool byKeyboard = event->reason() == QContextMenuEvent::Keyboard;
+    QPoint pos = event->globalPos();
+
+    if (byKeyboard && m_view)
+    {
+        QWidget* anchor = m_view->SettingsButton();
+        pos = anchor->mapToGlobal(QPoint(0, anchor->height() + 4));
+    }
+    ShowMoreMenu(pos, byKeyboard);
+    event->accept();
+}
+
+void MainDlg::UpdateMultimediaControlAccessibleNames()
+{
+    const QString playPause = GetString(m_isPlaying.load() ? StringID::ACCESSIBLE_PAUSE : StringID::ACCESSIBLE_PLAY);
+
+    if (m_view)
+    {
+        m_view->PreviousButton()->setAccessibleName(GetString(StringID::ACCESSIBLE_PREV_TRACK));
+        m_view->NextButton()->setAccessibleName(GetString(StringID::ACCESSIBLE_NEXT_TRACK));
+        m_view->PlayPauseButton()->setAccessibleName(playPause);
+    }
+    if (m_miniPlayer)
+    {
+        m_miniPlayer->PlayPauseButton()->setAccessibleName(playPause);
+    }
+}
+
+// GUI thread: the status line ("Ready · Living room", "Playing from iPhone", ...)
+void MainDlg::UpdateStatus()
+{
+    if (!m_view)
+    {
+        return;
+    }
+    using Status = ui::TurntableView::Status;
+
+    if (!m_connectedClient.isEmpty())
+    {
+        if (m_isPlaying)
+        {
+            m_view->SetStatus(Status::Playing, GetString(StringID::STATUS_PLAYING_FROM).arg(m_connectedClient));
+        }
+        else
+        {
+            m_view->SetStatus(Status::Connected, GetString(StringID::STATUS_CONNECTED) + m_connectedClient);
+        }
+        return;
+    }
+    shared_ptr<RaopServer> raopServer;
+    {
+        const lock_guard<mutex> guard(m_mtx);
+        raopServer = m_raopServer;
+    }
+    if (raopServer && raopServer->GetErrorCode() == ERROR_SUCCESS)
+    {
+        m_view->SetStatus(Status::Ready, GetString(StringID::STATUS_READY) + QStringLiteral(" \u00B7 ") +
+            QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config)));
+    }
+    else if (!raopServer)
+    {
+        m_view->SetStatus(Status::Starting, GetString(StringID::STATUS_STARTING));
+    }
+    else
+    {
+        m_view->SetStatus(Status::Error, QString::fromStdWString(ErrorToString(raopServer->GetErrorCode())));
+    }
+}
+
+// GUI thread: the track (or the sender, without track info) and the album art, in the window and the mini player
+void MainDlg::UpdateNowPlaying()
 {
     const bool metaInfo = !VariantValue::Key("NoMetaInfo").TryGet<bool>(m_config).value_or(false);
 
     const lock_guard<recursive_mutex> guard(m_mtxTitleInfo);
 
-    if (!m_albumArtLayout)
-    {
-        m_albumArtLayout = new QVBoxLayout;
+    QString title;
+    QString artist;
+    QString album;
 
-        // checkbox and cover image
-        m_checkboxEnabledTitleInfo = new QCheckBox(GetString(StringID::LABEL_TITLE_INFO));
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-        connect(m_checkboxEnabledTitleInfo, &QCheckBox::stateChanged, this, &MainDlg::OnSettingTitleInfoView);
-#else
-        connect(m_checkboxEnabledTitleInfo, &QCheckBox::checkStateChanged, this, &MainDlg::OnSettingTitleInfoView);
-#endif
-        m_albumArtLayout->addWidget(m_checkboxEnabledTitleInfo);
-        m_albumArtLayout->addStretch(1);
-    }
-
-    if (metaInfo)
+    if (metaInfo && (!m_strCurrentTrack.isEmpty() || !m_strCurrentArtist.isEmpty() || !m_strCurrentAlbum.isEmpty()))
     {
-        if (!m_imageAlbumArt)
+        title = m_strCurrentTrack;
+        artist = m_strCurrentArtist;
+        album = m_strCurrentAlbum;
+
+        // without a title: the artist (or the album) moves up
+        if (title.isEmpty())
         {
-            m_imageAlbumArt = new QLabel;
-
-            if (m_currentAlbumArt)
-            {
-                m_imageAlbumArt->setPixmap(*m_currentAlbumArt);
-            }
-            else
-            {
-                m_imageAlbumArt->setPixmap(m_pixmapLogo);
-            }
-            m_albumArtLayout->insertWidget(1, m_imageAlbumArt);
+            title = !artist.isEmpty() ? std::exchange(artist, QString{}) : std::exchange(album, QString{});
         }
     }
     else
     {
-        if (m_imageAlbumArt)
-        {
-            m_imageAlbumArt->setVisible(false);
-            m_albumArtLayout->removeWidget(m_imageAlbumArt);
-            m_imageAlbumArt.clear();
-            
-            m_albumArtLayout->update();
-        }
+        title = m_connectedClient.isEmpty() ? QStringLiteral("AirPlay") : m_connectedClient;
     }
+    const QImage art = metaInfo ? m_currentArt : QImage{};
 
-    // progress bar and time
-    if (!m_titleInfoLayout)
+    if (m_view)
     {
-        m_titleInfoLayout = new QVBoxLayout;
-        m_titleInfoLayout->setAlignment(Qt::AlignTop);
-
-        m_labelProgessTimeTitleInfo = new QLabel(TimeLabel::undefinedTimeLabel);
-        m_labelTotalTimeTitleInfo = new TimeLabel(m_config, TimeLabel::undefinedTimeLabel);
-
-        m_progressBarTitleInfo = new QProgressBar;
-
-        m_progressBarTitleInfo->setMinimum(0);
-        m_progressBarTitleInfo->setMaximum(100);
-        m_progressBarTitleInfo->setValue(0);
-        m_progressBarTitleInfo->setTextVisible(false);
-
-        QPointer<QHBoxLayout> progressLayout = new QHBoxLayout;
-        progressLayout->addWidget(m_labelProgessTimeTitleInfo);
-        progressLayout->addWidget(m_progressBarTitleInfo);
-        progressLayout->addWidget(m_labelTotalTimeTitleInfo);
-
-        progressLayout->setAlignment(Qt::AlignTop);
-        m_titleInfoLayout->addLayout(progressLayout);
-
-        QPointer<QHBoxLayout> outerLayout = new QHBoxLayout;
-
-        outerLayout->addLayout(m_albumArtLayout);
-        outerLayout->addLayout(m_titleInfoLayout);
-
-        m_groupBoxTitleInfo = new QGroupBox;
-        m_groupBoxTitleInfo->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Expanding);
-        m_groupBoxTitleInfo->setLayout(outerLayout);
+        m_view->SetTrack(title, artist, album);
+        m_view->SetArtwork(art);
     }
-
-    if (metaInfo)
+    if (m_miniPlayer)
     {
-        if (!m_labelArtistTitleInfo)
+        if (m_connectedClient.isEmpty())
         {
-            assert(!m_labelTrackTitleInfo);
-            assert(!m_labelAlbumTitleInfo);
-
-            // track info
-            m_labelArtistTitleInfo = new QLabel;
-            m_labelTrackTitleInfo = new QLabel;
-            m_labelAlbumTitleInfo = new QLabel;
-
-            m_labelArtistTitleInfo->setWordWrap(true);
-            m_labelTrackTitleInfo->setWordWrap(true);
-            m_labelAlbumTitleInfo->setWordWrap(true);
-
-            m_labelArtistTitleInfo->setAlignment(Qt::AlignTop);
-            m_labelTrackTitleInfo->setAlignment(Qt::AlignTop);
-            m_labelAlbumTitleInfo->setAlignment(Qt::AlignTop);
-
-            m_labelArtistTitleInfo->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Expanding);
-            m_labelTrackTitleInfo->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Expanding);
-            m_labelAlbumTitleInfo->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Expanding);
-
-            m_titleInfoLayout->addWidget(m_labelArtistTitleInfo);
-            m_titleInfoLayout->addWidget(m_labelTrackTitleInfo);
-            m_titleInfoLayout->addWidget(m_labelAlbumTitleInfo);
-
-            if (!m_strCurrentArtist.isEmpty())
-            {
-                m_labelArtistTitleInfo->setText(m_strCurrentArtist);
-            }
-            if (!m_strCurrentTrack.isEmpty())
-            {
-                m_labelTrackTitleInfo->setText(m_strCurrentTrack);
-            }
-            if (!m_strCurrentAlbum.isEmpty())
-            {
-                m_labelAlbumTitleInfo->setText(m_strCurrentAlbum);
-            }
+            m_miniPlayer->SetTrack(GetString(StringID::NOW_PLAYING_WAITING), QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config)));
         }
-    }
-    else
-    {
-        if (m_labelArtistTitleInfo)
+        else
         {
-            assert(m_labelTrackTitleInfo);
-            assert(m_labelAlbumTitleInfo);
+            QString subtitle = !artist.isEmpty() ? artist : album;
 
-            m_labelArtistTitleInfo->setVisible(false);
-            m_labelTrackTitleInfo->setVisible(false);
-            m_labelAlbumTitleInfo->setVisible(false);
-
-            m_titleInfoLayout->removeWidget(m_labelArtistTitleInfo);
-            m_titleInfoLayout->removeWidget(m_labelTrackTitleInfo);
-            m_titleInfoLayout->removeWidget(m_labelAlbumTitleInfo);
-
-            m_labelArtistTitleInfo.clear();
-            m_labelTrackTitleInfo.clear();
-            m_labelAlbumTitleInfo.clear();
-
-            m_titleInfoLayout->update();
-            m_groupBoxTitleInfo->layout()->update();
+            if (subtitle.isEmpty() && title != m_connectedClient)
+            {
+                subtitle = m_connectedClient;
+            }
+            m_miniPlayer->SetTrack(title, subtitle);
         }
+        m_miniPlayer->SetArtwork(art);
     }
 }
 
-
-void MainDlg::WidgetCreateMultimediaControlGroup()
+// GUI thread: the level of the sender's volume ("Volume": -30000..0, -144000: muted)
+void MainDlg::UpdateVolumeLevel()
 {
-    //
-    // https://openairplay.github.io/airplay-spec/audio/remote_control.html
-    //
-    m_buttonPreviousTrack   = new QPushButton(QIcon(":/skip_to_prev.png"), tr(""));
-    connect(m_buttonPreviousTrack, &QPushButton::clicked, [this]() { SendDacpCommand("previtem"s); });
-    
-    m_buttonNextTrack       = new QPushButton(QIcon(":/skip_to_next.png"), tr(""));
-    connect(m_buttonNextTrack, &QPushButton::clicked, [this]() { SendDacpCommand("nextitem"s); });
+    if (!m_view)
+    {
+        return;
+    }
+    if (m_connectedClient.isEmpty())
+    {
+        m_view->SetVolume({});
+        return;
+    }
+    const auto volume = VariantValue::Key("Volume").TryGet<int64_t>(m_config);
 
-    m_buttonPlayPauseTrack  = new QPushButton(m_iconPlay, tr(""));
-    connect(m_buttonPlayPauseTrack, &QPushButton::clicked, [this]() { SendDacpCommand("playpause"s); });
-
-    m_buttonVolumeDown = new QPushButton(QIcon(":/volume_down.png"), tr(""));
-    connect(m_buttonVolumeDown, &QPushButton::clicked, [this]() { SendDacpCommand("volumedown"s); });
-    
-    m_buttonVolumeUp = new QPushButton(QIcon(":/volume_up.png"), tr(""));
-    connect(m_buttonVolumeUp, &QPushButton::clicked, [this]() { SendDacpCommand("volumeup"s); });
-
-    m_buttonPreviousTrack->setEnabled(false);
-    m_buttonNextTrack->setEnabled(false);
-    m_buttonVolumeDown->setEnabled(false);
-    m_buttonVolumeUp->setEnabled(false);
-    m_buttonPlayPauseTrack->setEnabled(false);
-    UpdateMultimediaControlAccessibleNames();
-
-    QPointer<QHBoxLayout> mmLayout = new QHBoxLayout;
-    QPointer<QHBoxLayout> skipLayout = new QHBoxLayout;
-
-    skipLayout->addWidget(m_buttonPreviousTrack);
-    skipLayout->addWidget(m_buttonNextTrack);
-
-    mmLayout->addLayout(skipLayout);
-    mmLayout->addWidget(m_buttonPlayPauseTrack);
-
-    QPointer<QHBoxLayout> volLayout = new QHBoxLayout;
-
-    volLayout->addWidget(m_buttonVolumeDown);
-    volLayout->addWidget(m_buttonVolumeUp);
-    mmLayout->addLayout(volLayout);
-
-    m_groupBoxMultimediaControl = new QGroupBox;
-    m_groupBoxMultimediaControl->setSizePolicy(QSizePolicy::Policy::Expanding, QSizePolicy::Policy::Fixed);
-    m_groupBoxMultimediaControl->setLayout(mmLayout);
-}
-
-void MainDlg::UpdateMultimediaControlAccessibleNames()
-{
-    m_buttonPreviousTrack->setAccessibleName(GetString(StringID::ACCESSIBLE_PREV_TRACK));
-    m_buttonNextTrack->setAccessibleName(GetString(StringID::ACCESSIBLE_NEXT_TRACK));
-    m_buttonPlayPauseTrack->setAccessibleName(GetString(m_isPlaying.load() ? StringID::ACCESSIBLE_PAUSE : StringID::ACCESSIBLE_PLAY));
-    m_buttonVolumeDown->setAccessibleName(GetString(StringID::ACCESSIBLE_VOLUME_DOWN));
-    m_buttonVolumeUp->setAccessibleName(GetString(StringID::ACCESSIBLE_VOLUME_UP));
+    if (!volume.has_value())
+    {
+        m_view->SetVolume({});
+        return;
+    }
+    const double level = volume.value() <= -144000 ? 0. : std::clamp((static_cast<double>(volume.value()) + 30000.) / 30000., 0., 1.);
+    m_view->SetVolume(level);
 }
 
 void MainDlg::ConfigureSystemTray()
@@ -1268,7 +1400,7 @@ void MainDlg::ConfigureSystemTray()
                     m_timepointTrayContextMenuClosed = chrono::steady_clock::now();
                 });
 
-            trayIconMenu->addAction(GetString(StringID::MENU_SHOW_APP_WINDOW), [this]()
+            trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::Window), GetString(StringID::MENU_SHOW_APP_WINDOW), [this]()
                 {
                     PrepareShowWindow();
                     setWindowState(Qt::WindowNoState);
@@ -1279,21 +1411,27 @@ void MainDlg::ConfigureSystemTray()
                     activateWindow();
                 });
 
+            trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::MiniPlayer), GetString(StringID::BUTTON_MINI_PLAYER), this, &MainDlg::OnMiniPlayer);
+
             if (QSystemTrayIcon::supportsMessages())
             {
-                trayIconMenu->addAction(GetString(StringID::MENU_SHOW_TRACK_INFO_IN_TRAY), [this]()
+                m_trayTrackInfoAction = trayIconMenu->addAction(GetString(StringID::MENU_SHOW_TRACK_INFO_IN_TRAY), [this]()
                     {
                         const bool trayTrackInfo = !VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false);
                         VariantValue::Key("TrayTrackInfo").Set(m_config, trayTrackInfo);
-                        m_systemTray->contextMenu()->actions().at(1)->setChecked(trayTrackInfo);
+                        m_appliedSettings.trayTrackInfo = trayTrackInfo;
+                        m_trayTrackInfoAction->setChecked(trayTrackInfo);
+                        UpdateTrayToolTip();
                         PersistSettings();
                     });
-                trayIconMenu->actions().at(1)->setCheckable(true);
-                trayIconMenu->actions().at(1)->setChecked(VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false));
+                m_trayTrackInfoAction->setCheckable(true);
+                m_trayTrackInfoAction->setChecked(VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false));
             }
-            trayIconMenu->addAction(GetString(StringID::MENU_SOUND), this, &MainDlg::OnSound);
             trayIconMenu->addSeparator();
-            trayIconMenu->addAction(QIcon(QString::fromStdString(":/exit"s + m_shade + "-16.ico"s)), GetString(StringID::MENU_QUIT), this, &MainDlg::OnQuit);
+            trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::Equalizer), GetString(StringID::BUTTON_SOUND_EQ), this, &MainDlg::OnSound);
+            trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::Gear), GetString(StringID::BUTTON_SETTINGS), this, &MainDlg::OnOptions);
+            trayIconMenu->addSeparator();
+            trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::Power), GetString(StringID::MENU_QUIT), this, &MainDlg::OnQuit);
 
             m_systemTray = new QSystemTrayIcon(this);
             m_systemTray->setContextMenu(trayIconMenu);
@@ -1988,12 +2126,12 @@ void MainDlg::OnUpdateMMState()
 
     spdlog::debug("OnUpdateMMState {}", enabled);
 
-    m_buttonPreviousTrack->setEnabled(enabled);
-    m_buttonNextTrack->setEnabled(enabled);
-    m_buttonVolumeDown->setEnabled(enabled);
-    m_buttonVolumeUp->setEnabled(enabled);
-    m_buttonPlayPauseTrack->setEnabled(enabled);
+    m_view->SetRemoteControlAvailable(enabled);
 
+    if (m_miniPlayer)
+    {
+        m_miniPlayer->SetRemoteControlAvailable(enabled);
+    }
     m_multimediaStateReceiver->OnUpdateMMState(enabled);
 }
 
@@ -2009,15 +2147,17 @@ void MainDlg::OnPlayState(bool isPlaying)
 
     sync.unlock();
 
-    if (enabled)
+    m_view->PlayPauseButton()->SetGlyph(enabled && isPlaying ? ui::Glyph::Pause : ui::Glyph::Play, true);
+    m_view->SetPlaying(isPlaying);
+
+    if (m_miniPlayer)
     {
-        m_buttonPlayPauseTrack->setIcon(isPlaying ? m_iconPause : m_iconPlay);
-    }
-    else
-    {
-        m_buttonPlayPauseTrack->setIcon(m_iconPlay);
+        m_miniPlayer->PlayPauseButton()->SetGlyph(enabled && isPlaying ? ui::Glyph::Pause : ui::Glyph::Play, true);
+        m_miniPlayer->SetPlaying(isPlaying);
     }
     UpdateMultimediaControlAccessibleNames();
+    UpdateStatus();
+
     if (wasPlaying != isPlaying)
     {
         m_multimediaStateReceiver->OnUpdatePlayState(isPlaying);
@@ -2033,15 +2173,7 @@ void MainDlg::OnDmapInfo(QString album, QString track, QString artist)
     m_strCurrentTrack = std::move(track);
     m_strCurrentAlbum = std::move(album);
 
-    if (m_labelArtistTitleInfo)
-    {
-        assert(m_labelAlbumTitleInfo);
-        assert(m_labelTrackTitleInfo);
-
-        m_labelAlbumTitleInfo->setText(m_strCurrentAlbum);
-        m_labelTrackTitleInfo->setText(m_strCurrentTrack);
-        m_labelArtistTitleInfo->setText(m_strCurrentArtist);
-    }
+    UpdateNowPlaying();
     OnUpdateTray();
 }
 
@@ -2146,9 +2278,9 @@ void MainDlg::OnShowToastMessage()
         {
             QIcon ico;
 
-            if (m_currentAlbumArt)
+            if (!m_currentArt.isNull())
             {
-                ico.addPixmap(*m_currentAlbumArt);
+                ico.addPixmap(QPixmap::fromImage(m_currentArt));
             }
             else
             {
@@ -2259,7 +2391,7 @@ void MainDlg::OnShowToastMessage()
                     }
                 };
 
-                auto handler = make_unique<WinToastHandler>(m_currentAlbumArt ? m_currentArtPng : vector<unsigned char>{},
+                auto handler = make_unique<WinToastHandler>(!m_currentArt.isNull() ? m_currentArtPng : vector<unsigned char>{},
                     ++m_fileImagePostFix, m_toastActivationTarget);
 
                 WinToastTemplate toastMessage = WinToastTemplate(handler->HasImage() ?
@@ -2291,61 +2423,31 @@ void MainDlg::OnShowToastMessage()
     m_multimediaStateReceiver->OnUpdateTrackInfo();
 }
 
-// Widget slot: state of CheckBox "Title Info" changed
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-void MainDlg::OnSettingTitleInfoView(int state)
-#else
-void MainDlg::OnSettingTitleInfoView(Qt::CheckState state)
-#endif
-{
-    // setting of "MetaInfo"
-    const bool metaInfo = state == Qt::CheckState::Checked;
-    const bool currentMetaInfo = !VariantValue::Key("NoMetaInfo").TryGet<bool>(m_config).value_or(false);
-
-    if (metaInfo != currentMetaInfo)
-    {
-        VariantValue::Key("NoMetaInfo").Set(m_config, !metaInfo);
-
-        if (metaInfo)
-        {
-            shared_ptr<RaopServer> raopServer;
-            {
-                const lock_guard<mutex> guard(m_mtx);
-                raopServer = m_raopServer;
-            }
-            if (raopServer && !raopServer->m_metaInfo)
-            {
-                raopServer.reset();
-                RestartRaopService();
-            }
-        }
-        WidgetCreateTitleInfoGroup();
-    }
-}
-
 // Widget slot: ShowAdArt
 void MainDlg::OnShowAdArt()
 {
     {
         const lock_guard<recursive_mutex> guard(m_mtxTitleInfo);
 
-        if (m_imageAlbumArt)
-        {
-            m_imageAlbumArt->setPixmap(m_pixmapLogo);
-        }
-        m_currentAlbumArt.reset();
+        m_currentArt = QImage{};
         UpdateAlbumArtCache();
     }
+    UpdateNowPlaying();
     m_multimediaStateReceiver->OnUpdateTrackInfo();
 }
 
 // GUI thread, m_mtxTitleInfo must be held:
-// encode the album art for GetTrackInfo, which is called on other threads (QPixmap is GUI thread only)
+// encode the album art for GetTrackInfo, which is called on other threads
 void MainDlg::UpdateAlbumArtCache()
 {
-    if (m_currentAlbumArt)
+    if (!m_currentArt.isNull())
     {
-        m_currentArtPng = EncodePng(*m_currentAlbumArt);
+        // (thumbnails: toasts, the Windows media overlay)
+        constexpr int maxSize = 300;
+        const QImage art = m_currentArt.width() > maxSize || m_currentArt.height() > maxSize ?
+            m_currentArt.scaled(maxSize, maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation) : m_currentArt;
+
+        m_currentArtPng = EncodePng(art);
     }
     else
     {
@@ -2381,40 +2483,24 @@ void MainDlg::OnAlbumArt()
 
         if (item->second == "NONE"s)
         {
-            if (m_imageAlbumArt)
-            {
-                m_imageAlbumArt->setPixmap(m_pixmapLogo);
-            }
-            m_currentAlbumArt.reset();
+            m_currentArt = QImage{};
             UpdateAlbumArtCache();
         }
         else
         {
-            QPixmap albumArt;
+            QImage albumArt;
 
             if (albumArt.loadFromData(item->first, item->second.c_str()))
             {
-                {
-                    QImage surface(tr(":/ArtShadow.png"));
-                    QPainter painter(&surface);
-
-                    painter.drawPixmap(m_rectAlbumArt, albumArt.scaled(m_rectAlbumArt.width(), m_rectAlbumArt.height()));
-                    painter.end();
-
-                    m_currentAlbumArt = make_unique<QPixmap>(QPixmap::fromImage(surface));
-                }
+                m_currentArt = albumArt.convertToFormat(QImage::Format_ARGB32_Premultiplied);
                 UpdateAlbumArtCache();
-
-                if (m_imageAlbumArt)
-                {
-                    m_imageAlbumArt->setPixmap(*m_currentAlbumArt);
-                }
             }
         }
+        UpdateNowPlaying();
     }
     catch (const exception& e)
     {
-        spdlog::error("failed to setPixmap: {}", e.what());
+        spdlog::error("failed to show the album art: {}", e.what());
     }
     m_multimediaStateReceiver->OnUpdateTrackInfo();
 }
@@ -2422,33 +2508,40 @@ void MainDlg::OnAlbumArt()
 // Widget slot: UpdateWidgets
 void MainDlg::OnUpdateWidgets()
 {
+    if (!m_view)
+    {
+        return;
+    }
     if (VariantValue::Key("ShowToolTips").TryGet<bool>(m_config).value_or(false))
     {
-        m_buttonPreviousTrack->setToolTip(GetString(StringID::TOOLTIP_PREV_TRACK));
-        m_buttonNextTrack->setToolTip(GetString(StringID::TOOLTIP_NEXT_TRACK));
-        m_buttonVolumeDown->setToolTip(GetString(StringID::TOOLTIP_VOLUME_DOWN));
-        m_buttonVolumeUp->setToolTip(GetString(StringID::TOOLTIP_VOLUME_UP));
-        m_buttonPlayPauseTrack->setToolTip(GetString(StringID::TOOLTIP_PLAY_PAUSE));
+        m_view->PreviousButton()->setToolTip(GetString(StringID::TOOLTIP_PREV_TRACK));
+        m_view->NextButton()->setToolTip(GetString(StringID::TOOLTIP_NEXT_TRACK));
+        m_view->PlayPauseButton()->setToolTip(GetString(StringID::TOOLTIP_PLAY_PAUSE));
     }
     else
     {
         const QString emtpy;
-        m_buttonPreviousTrack->setToolTip(emtpy);
-        m_buttonNextTrack->setToolTip(emtpy);
-        m_buttonVolumeDown->setToolTip(emtpy);
-        m_buttonVolumeUp->setToolTip(emtpy);
-        m_buttonPlayPauseTrack->setToolTip(emtpy);
+        m_view->PreviousButton()->setToolTip(emtpy);
+        m_view->NextButton()->setToolTip(emtpy);
+        m_view->PlayPauseButton()->setToolTip(emtpy);
     }
     UpdateMultimediaControlAccessibleNames();
-    m_editNameAirport->setText(VariantValue::Key("APname").Get<string>(m_config).c_str());
-    m_editPasswordAirport->setText(VariantValue::Key("Password").Get<string>(m_config).c_str());
-    m_checkboxEnabledTitleInfo->setChecked(!VariantValue::Key("NoMetaInfo").TryGet<bool>(m_config).value_or(false));
+
+    // the AirPlay name: in the status and in the hint how to connect
+    const QString name = QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config));
+    m_view->SetIdleTexts(GetString(StringID::NOW_PLAYING_WAITING), GetString(StringID::NOW_PLAYING_HINT).arg(name));
+    UpdateStatus();
+    UpdateNowPlaying();
 }
 
-// Widget slot: ShowStatus
+// Widget slot: ShowStatus ("ready": the RAOP service has been created)
 void MainDlg::OnShowStatus(QString status)
 {
-    m_labelStatus->setText(status);
+    if (m_connectedClient.isEmpty() && m_view)
+    {
+        m_view->SetStatus(ui::TurntableView::Status::Ready, status + QStringLiteral(" \u00B7 ") +
+            QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config)));
+    }
 }
 
 // Widget slot: SetProgressInfo
@@ -2456,63 +2549,44 @@ void MainDlg::OnProgressInfo(int currentSeconds, int totalSeconds, QString conne
 {
     m_labelTotalTimeTitleInfo->SetValue(currentSeconds, totalSeconds);
 
+    QString elapsed;
+
     if (totalSeconds > 0 && currentSeconds >= 0 && currentSeconds <= totalSeconds)
     {
-        m_labelProgessTimeTitleInfo->setText(TimeLabel::FormatTimeInfo(currentSeconds));
-
-        if (m_progressBarTitleInfo->maximum() != totalSeconds)
-        {
-            m_progressBarTitleInfo->setMaximum(totalSeconds);
-        }
-        m_progressBarTitleInfo->setValue(currentSeconds);
+        elapsed = TimeLabel::FormatTimeInfo(currentSeconds);
     }
     else
     {
-        if (currentSeconds > 0)
-        {
-            m_labelProgessTimeTitleInfo->setText(TimeLabel::FormatTimeInfo(currentSeconds));
-        }
-        else
-        {
-            m_labelProgessTimeTitleInfo->setText(TimeLabel::undefinedTimeLabel);
-        }
-        m_progressBarTitleInfo->setValue(0);
+        elapsed = currentSeconds > 0 ? TimeLabel::FormatTimeInfo(currentSeconds) : TimeLabel::undefinedTimeLabel;
     }
+    m_view->SetProgress(currentSeconds, totalSeconds, elapsed);
 
-    if (connectedClient.isEmpty())
-    {
-        shared_ptr<RaopServer> raopServer;
-        {
-            const lock_guard<mutex> guard(m_mtx);
-            raopServer = m_raopServer;
-        }
-        if (raopServer && raopServer->GetErrorCode() == ERROR_SUCCESS)
-        {
-            m_labelStatus->setText(GetString(StringID::STATUS_READY));
-        }
-        else
-        {
-            if (!raopServer)
-            {
-                m_labelStatus->setText(QString::fromStdWString(L"..."s));
-            }
-            else
-            {
-                m_labelStatus->setText(
-                    QString::fromStdWString(ErrorToString(raopServer->GetErrorCode())));
-            }
-        }
-    }
-    else
-    {
-        const QString strStatus = GetString(StringID::STATUS_CONNECTED) + connectedClient;
-        m_labelStatus->setText(strStatus);
-    }
+    const bool clientChanged = m_connectedClient != connectedClient;
 
-    if (m_connectedClient != connectedClient)
+    if (clientChanged)
     {
         m_connectedClient = connectedClient;
+
+        // a new sender: the mini player may show up by itself again
+        m_miniPlayerDismissed = false;
         UpdateTrayToolTip();
+    }
+    const bool session = !m_connectedClient.isEmpty();
+    m_view->SetSession(session);
+
+    if (m_miniPlayer)
+    {
+        m_miniPlayer->SetSession(session);
+        m_miniPlayer->SetProgress(session && totalSeconds > 0 ?
+            std::optional<qreal>(std::clamp(static_cast<qreal>(currentSeconds) / totalSeconds, 0., 1.)) : std::nullopt);
+    }
+    UpdateStatus();
+
+    if (clientChanged)
+    {
+        UpdateNowPlaying();
+        UpdateVolumeLevel();
+        UpdateMiniPlayer();
     }
 }
 
@@ -2544,19 +2618,23 @@ void MainDlg::OnConnectionInfo(QString info)
         }
         UpdateTrayToolTip();
     }
+    // a short caption ("AirPlay 2 · ALAC 48 kHz · 24-bit"), the details as its tooltip:
     // protocol, codec, format, encryption + latency preset, output mode
-    const QString text = info.isEmpty() ? QString{} : info + QStringLiteral(" | ") + GetPlaybackInfo();
+    const QString details = info.isEmpty() ? QString{} : info + QStringLiteral(" | ") + GetPlaybackInfo();
 
-    if (m_labelConnectionInfo->text() != text)
-    {
-        m_labelConnectionInfo->setText(text);
-    }
-    m_labelConnectionInfo->setVisible(show && !text.isEmpty());
+    // "AirPlay 2" at the top, "ALAC 48 kHz · 24-bit" below the track
+    const QString dot = QStringLiteral(" · ");
+    const QString compact = CompactConnectionInfo(info);
+    m_view->SetProtocol(compact.section(dot, 0, 0));
+    m_view->SetCaption(show ? compact.section(dot, 1) : QString{}, details);
 }
 
 // Widget slot: "This process should end"
 void MainDlg::OnQuit()
 {
+    // a real quit: the close events don't just hide the window
+    m_quitRequested = true;
+
     if (m_systemTray)
     {
         m_systemTray->hide();
@@ -2566,9 +2644,22 @@ void MainDlg::OnQuit()
     m_app->quit();
 }
 
-// Widget override: the dialog is closing -> end/shtutdown
+// Widget override: the dialog is closing -> hide it in the tray, or end/shutdown
 void MainDlg::closeEvent(QCloseEvent* event)
 {
+    // The close button, Alt+F4 and "Close window" of the taskbar hide the window, while the tray icon can
+    // bring it back. Quitting (menu, tray) and the end of the Windows session close it for real.
+    if (!m_quitRequested && !m_shutdownDone && !m_sessionEnding && !m_dialogClosed && CanHideToTray())
+    {
+        event->ignore();
+        spdlog::info("closing the window: hidden in the tray");
+
+        StoreWindowGeometry(false);
+        hide();
+        PersistSettings();
+        ShowCloseToTrayHint();
+        return;
+    }
     {
         // apply a wait cursor, because shutting down the services may take a few seconds (in edge cases)
         QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -2579,6 +2670,89 @@ void MainDlg::closeEvent(QCloseEvent* event)
         Shutdown();
     }
     QWidget::closeEvent(event);
+}
+
+// once: tells that Sonora Play goes on in the tray when its window is closed
+void MainDlg::ShowCloseToTrayHint()
+{
+    if (VariantValue::Key("CloseToTrayHintShown").TryGet<bool>(m_config).value_or(false))
+    {
+        return;
+    }
+    VariantValue::Key("CloseToTrayHintShown").Set(m_config, true);
+    PersistSettings();
+
+    const QString title = ToQString(AppInfo::Name);
+    const QString text = GetString(StringID::HINT_CLOSE_TO_TRAY);
+
+    if (m_bUseWinToast)
+    {
+        // Note: the handler is owned by WinToast and may outlive this dialog,
+        // its callbacks are invoked on a WinRT thread.
+        class HintToastHandler
+            : public IWinToastHandler
+        {
+        public:
+            explicit HintToastHandler(shared_ptr<ToastActivationTarget> target)
+                : m_target{ std::move(target) }
+            {
+            }
+
+        protected:
+            // a click on the hint brings up the window again
+            void toastActivated() const override
+            {
+                Activate();
+            }
+
+            void toastActivated(int) const override
+            {
+                Activate();
+            }
+
+            void toastActivated(std::wstring) const override
+            {
+                Activate();
+            }
+
+            void toastDismissed(WinToastDismissalReason) const override
+            {
+            }
+
+            void toastFailed() const override
+            {
+            }
+
+        private:
+            void Activate() const noexcept
+            {
+                if (m_target)
+                {
+                    m_target->Activate();
+                }
+            }
+
+            const shared_ptr<ToastActivationTarget> m_target;
+        };
+
+        WinToastTemplate toastMessage(WinToastTemplate::Text02);
+
+        toastMessage.setTextField(title.toStdWString(), WinToastTemplate::FirstLine);
+        toastMessage.setTextField(text.toStdWString(), WinToastTemplate::SecondLine);
+        toastMessage.setAudioOption(WinToastTemplate::AudioOption::Silent);
+
+        // (WinToast owns the handler, also if it fails)
+        if (WinToast::instance()->showToast(toastMessage, new HintToastHandler(m_toastActivationTarget)) >= 0)
+        {
+            return;
+        }
+        spdlog::error("WinToast::showToast failed");
+    }
+    if (m_systemTray && m_systemTray->isVisible() && QSystemTrayIcon::supportsMessages())
+    {
+        m_trayMessageUrl.clear();
+        m_systemTray->showMessage(title, text, m_iconApp);
+    }
 }
 
 // Widget override: native (Windows) messages
@@ -2597,7 +2771,15 @@ bool MainDlg::nativeEvent(const QByteArray& eventType, void* message, long* resu
             // Windows ends the session (logoff, shutdown, restart, update):
             // the process may be terminated without any further notice
             spdlog::info("session end: saving the settings");
+
+            // (closing the window ends the app now, it isn't hidden in the tray)
+            m_sessionEnding = true;
             PersistSettings();
+        }
+        else if (msg->message == WM_ENDSESSION && !msg->wParam)
+        {
+            // the session goes on after all
+            m_sessionEnding = false;
         }
     }
     // let Qt handle the message as well
@@ -2609,6 +2791,17 @@ void MainDlg::showEvent(QShowEvent* event)
 {
     m_isHidden = false;
     spdlog::debug("showEvent");
+
+    // the main window is back: the mini player goes (unless it's shown always)
+    m_miniPlayerManual = false;
+    m_miniPlayerDismissed = false;
+    UpdateMiniPlayer();
+
+    if (m_volumeTimer)
+    {
+        UpdateVolumeLevel();
+        m_volumeTimer->start();
+    }
 
     const bool firstShowEvent = m_firstShowEvent;
 
@@ -2706,8 +2899,35 @@ void MainDlg::Minimize()
 void MainDlg::hideEvent(QHideEvent* event)
 {
     m_isHidden = true;
+
+    if (m_volumeTimer)
+    {
+        m_volumeTimer->stop();
+    }
     spdlog::debug("hideEvent");
     QWidget::hideEvent(event);
+    UpdateMiniPlayer();
+}
+
+// Widget override: minimized, restored
+void MainDlg::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+
+    if (event->type() == QEvent::WindowStateChange)
+    {
+        if (m_view)
+        {
+            // (no turning record in a minimized window)
+            m_view->RefreshAnimation();
+        }
+        if (!isMinimized() && isVisible())
+        {
+            m_miniPlayerManual = false;
+            m_miniPlayerDismissed = false;
+        }
+        UpdateMiniPlayer();
+    }
 }
 
 // Widget slot: HideWindow
@@ -2989,6 +3209,8 @@ void MainDlg::QuitApp() noexcept
 {
     try
     {
+        // (set right away: the close events of the quit must not hide the window)
+        m_quitRequested = true;
         Quit();
     }
     catch(...)
@@ -2996,364 +3218,94 @@ void MainDlg::QuitApp() noexcept
     }
 }
 
-// Widget slot: show about dialog
+// Widget slot: About (a page of the settings)
 void MainDlg::OnAbout()
 {
-    QPointer<QDialog> dlg = new QDialog(this);
-
-    dlg->setWindowTitle(GetString(StringID::DIALOG_ABOUT));
-
-    QPointer<QVBoxLayout> groupLayout = new QVBoxLayout;
-    QPointer<QPushButton> closeButton = new QPushButton(GetString(StringID::CLOSE));
-
-    closeButton->setDefault(true);
-    closeButton->setSizePolicy(QSizePolicy::Policy::Fixed, QSizePolicy::Policy::Fixed);
-    dlg->connect(closeButton, &QPushButton::clicked, dlg, &QDialog::close);
-
-    QPointer<QLabel> labelPixmap = new QLabel;
-
-    QPixmap pixmap(":/SonoraPlay.ico");
-    labelPixmap->setPixmap(pixmap.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-
-    const QString repositoryUrl = ToQString(AppInfo::RepositoryUrl);
-    const QString repositoryText = QString(repositoryUrl).remove(QStringLiteral("https://"));
-
-    // name, version, links
-    QPointer<QLabel> versionLabel = new QLabel(
-        QStringLiteral("<p style=\"font-size:large\"><b>") + EscapeHtml(ToQString(AppInfo::Name)) + QStringLiteral("</b></p>") +
-        QStringLiteral("<p>") + EscapeHtml(GetString(StringID::ABOUT_VERSION).arg(ToQString(AppInfo::Version))) + QStringLiteral("<br>") +
-        EscapeHtml(GetString(StringID::ABOUT_TAGLINE)) + QStringLiteral("<br>") +
-        EscapeHtml(GetString(StringID::ABOUT_FORMERLY)) + QStringLiteral("</p>") +
-        QStringLiteral("<p><a href=\"") + repositoryUrl + QStringLiteral("\">") + EscapeHtml(repositoryText) + QStringLiteral("</a></p>"));
-    versionLabel->setAlignment(Qt::AlignmentFlag::AlignHCenter);
-    versionLabel->setTextFormat(Qt::TextFormat::RichText);
-
-    // credits (names and projects aren't translated)
-    const auto credit = [](const QString& name, const QString& role) -> QString
-    {
-        return QStringLiteral("<li><b>") + EscapeHtml(name) + QStringLiteral("</b> &ndash; ") + EscapeHtml(role) + QStringLiteral("</li>");
-    };
-    const QString credits =
-        QStringLiteral("<p><b>") + EscapeHtml(GetString(StringID::ABOUT_CREDITS)) + QStringLiteral("</b></p><ul style=\"margin-left:-20px\">") +
-        credit(QStringLiteral("Frank Friemel"), QStringLiteral("ShairportQt")) +
-        credit(QStringLiteral("James Laird"), GetString(StringID::ABOUT_CREDIT_SHAIRPORT)) +
-        credit(QStringLiteral("Adrien Toubiana"), GetString(StringID::ABOUT_CREDIT_AIRPLAY2)) +
-        credit(QStringLiteral("Mike Brady"), GetString(StringID::ABOUT_CREDIT_SHAIRPORT_SYNC)) +
-        credit(QStringLiteral("David Hammerton"), GetString(StringID::ABOUT_CREDIT_ALAC)) +
-        credit(QStringLiteral("maboroshin"), GetString(StringID::ABOUT_CREDIT_JAPANESE)) +
-        QStringLiteral("</ul><p><b>") + EscapeHtml(GetString(StringID::ABOUT_LIBRARIES)) + QStringLiteral("</b><br>") +
-        QStringLiteral("Qt, OpenSSL, FFmpeg, spdlog, sockpp, WinToast, cpp-httplib, RapidJSON</p>") +
-        QStringLiteral("<p>") + EscapeHtml(GetString(StringID::ABOUT_LICENSE)) + QStringLiteral("</p>");
-
-    QPointer<QLabel> infoLabel = new QLabel(credits);
-    infoLabel->setTextFormat(Qt::TextFormat::RichText);
-    infoLabel->setWordWrap(true);
-    infoLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    // the links are opened by the browser
-    versionLabel->setOpenExternalLinks(true);
-
-    groupLayout->addWidget(labelPixmap);
-    groupLayout->addWidget(versionLabel);
-    groupLayout->addWidget(infoLabel);
-    groupLayout->addWidget(closeButton);
-
-    groupLayout->setAlignment(labelPixmap, Qt::AlignmentFlag::AlignHCenter);
-    groupLayout->setAlignment(versionLabel, Qt::AlignmentFlag::AlignHCenter);
-    groupLayout->setAlignment(closeButton, Qt::AlignmentFlag::AlignHCenter);
-
-    QPointer<QGroupBox> group = new QGroupBox;
-    group->setLayout(groupLayout);
-
-    QPointer<QVBoxLayout> mainLayout = new QVBoxLayout(dlg);
-
-    mainLayout->addWidget(group);
-
-    dlg->setLayout(mainLayout);
-
-    // the dialog (and all its children) is deleted when leaving
-    const auto deleteDialog = qScopeGuard([&dlg]() { delete dlg.data(); });
-
-    dlg->exec();
+    ShowSettings(SettingsDlg::Page::About);
 }
 
-// Widget slot: change airport name/password
-void MainDlg::OnChangeAirport()
-{
-    const auto apName           = VariantValue::Key("APname").Get<string>(m_config);
-    const auto password         = VariantValue::Key("Password").Get<string>(m_config);
-    const auto hasPassword      = VariantValue::Key("HasPassword").Get<bool>(m_config);
-    const auto startMinimized   = VariantValue::Key("StartMinimized").Get<bool>(m_config);
-    const auto keepSticky       = VariantValue::Key("KeepSticky").TryGet<bool>(m_config).value_or(false);
-    const auto trayIcon         = VariantValue::Key("TrayIcon").TryGet<bool>(m_config).value_or(true);
-
-    const wstring autostartName = AppSettings::GetAutostartName(m_strConfigName);
-    const bool autostart = AppSettings::IsAutostartEnabled(autostartName);
-
-    QPointer<QDialog> dlg = new QDialog(this);
-
-    dlg->setWindowTitle(GetString(StringID::DIALOG_CHANGE_NAME_PASSWORD));
-
-    QPointer<QFormLayout> formLayout = new QFormLayout;
-    QPointer<QDialogButtonBox> buttonBox = new QDialogButtonBox;
-
-    QPointer<QPushButton> okButton = buttonBox->addButton(GetString(StringID::OK), QDialogButtonBox::ButtonRole::AcceptRole);
-    buttonBox->addButton(GetString(StringID::CANCEL), QDialogButtonBox::ButtonRole::RejectRole);
-
-    QPointer<QLineEdit> editNameAirport = new QLineEdit;
-    formLayout->addRow(new QLabel(GetString(StringID::LABEL_AIRPORT_NAME)), editNameAirport);
-
-    formLayout->addItem(new QSpacerItem(1, 2));
-
-    QPointer<QCheckBox> checkHasPassword = new QCheckBox;
-    formLayout->addRow(new QLabel(GetString(StringID::LABEL_AIRPORT_PASSWORD)), checkHasPassword);
-
-    QPointer<QLineEdit> editPasswordAirport = new QLineEdit;
-    formLayout->addRow(tr(""), editPasswordAirport);
-
-    formLayout->addItem(new QSpacerItem(1, 2));
-
-    QPointer<QCheckBox> trayIconOption = new QCheckBox(GetString(StringID::LABEL_TRAY_ICON));
-    formLayout->addWidget(trayIconOption);
-
-    if (QSystemTrayIcon::isSystemTrayAvailable() && m_systemTray)
-    {
-        trayIconOption->setCheckState(trayIcon ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
-    }
-    else
-    {
-        trayIconOption->setCheckState(Qt::CheckState::Unchecked);
-        trayIconOption->setEnabled(false);
-    }
-    QPointer<QCheckBox> startMinimizedOption = new QCheckBox(GetString(StringID::OPTION_MINIMIZED));
-    formLayout->addWidget(startMinimizedOption);
-    startMinimizedOption->setCheckState(startMinimized ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
-
-    QPointer<QCheckBox> keepStickyOption = new QCheckBox(GetString(StringID::LABEL_KEEP_STICKY));
-    formLayout->addWidget(keepStickyOption);
-    keepStickyOption->setCheckState(keepSticky ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
-
-    QPointer<QCheckBox> autoStartOption = new QCheckBox(GetString(StringID::OPTION_AUTOSTART));
-    formLayout->addWidget(autoStartOption);
-    autoStartOption->setCheckState(autostart ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
-
-    editNameAirport->setText(apName.c_str());
-    editPasswordAirport->setText(password.c_str());
-    editPasswordAirport->setReadOnly(!hasPassword);
-    editPasswordAirport->setToolTip(GetString(StringID::LABEL_AIRPORT_PASSWORD));
-    checkHasPassword->setChecked(hasPassword);
-
-    dlg->connect(editPasswordAirport, &QLineEdit::textChanged, [&okButton](QString text)
-        {
-            okButton->setEnabled(!text.isEmpty());
-        });
-
-    dlg->connect(checkHasPassword,
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-        &QCheckBox::stateChanged
-#else
-        &QCheckBox::checkStateChanged
-#endif
-        , [&editPasswordAirport, &okButton](int checkState)
-        {
-            const bool hasPassword = checkState == Qt::CheckState::Checked;
-
-            editPasswordAirport->setReadOnly(!hasPassword);
-
-            if (hasPassword)
-            {
-                editPasswordAirport->setFocus(Qt::FocusReason::ShortcutFocusReason);
-                okButton->setEnabled(!editPasswordAirport->text().isEmpty());
-            }
-            else
-            {
-                okButton->setEnabled(true);
-            }
-        });
-
-    QPointer<QGroupBox> group = new QGroupBox;
-    group->setLayout(formLayout);
-
-    dlg->connect(buttonBox, &QDialogButtonBox::accepted, dlg, &QDialog::accept);
-    dlg->connect(buttonBox, &QDialogButtonBox::rejected, dlg, &QDialog::reject);
-
-    QPointer<QVBoxLayout> mainLayout = new QVBoxLayout(dlg);
-
-    mainLayout->addWidget(group);
-    mainLayout->addWidget(buttonBox);
-
-    dlg->setLayout(mainLayout);
-
-    // the dialog (and all its children) is deleted when leaving
-    const auto deleteDialog = qScopeGuard([&dlg]() { delete dlg.data(); });
-
-    if (QDialog::Accepted == dlg->exec() && !m_dialogClosed)
-    {
-        spdlog::debug("OnChangeAirport accepted");
-
-        const auto newApName            = editNameAirport->text().toStdString();
-        const auto newPassword          = editPasswordAirport->text().toStdString();
-        const auto newHasPassword       = checkHasPassword->checkState() == Qt::CheckState::Checked;
-        const auto newStartMinimized    = startMinimizedOption->checkState() == Qt::CheckState::Checked;
-        const auto newKeepSticky        = keepStickyOption->checkState() == Qt::CheckState::Checked;
-        const auto newTrayIcon          = trayIconOption->checkState() == Qt::CheckState::Checked;
-
-        if (newTrayIcon != trayIcon)
-        {
-            VariantValue::Key("TrayIcon").Set(m_config, newTrayIcon);
-            ConfigureSystemTray();
-        }
-        if (newKeepSticky != keepSticky)
-        {
-            VariantValue::Key("KeepSticky").Set(m_config, newKeepSticky);
-
-            if (newKeepSticky)
-            {
-                setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
-            }
-            else
-            {
-                setWindowFlags(windowFlags() & ~Qt::WindowStaysOnTopHint);
-            }
-            show();
-        }
-        if (newStartMinimized != startMinimized)
-        {
-            VariantValue::Key("StartMinimized").Set(m_config, newStartMinimized);
-        }
-
-        const auto newAutostart = autoStartOption->checkState() == Qt::CheckState::Checked;
-
-        if (newAutostart != autostart)
-        {
-            bool autostartChanged = false;
-
-            if (newAutostart)
-            {
-                // "<exe>" --background [-config=<name>]: just the tray icon after the logon
-                const wstring autostartCommand = AppSettings::BuildAutostartCommand(m_strConfigName);
-
-                if (autostartCommand.empty())
-                {
-                    spdlog::error("could not get file path: {}", ::GetLastError());
-                }
-                else
-                {
-                    autostartChanged = AppSettings::EnableAutostart(autostartName, autostartCommand);
-                }
-            }
-            else
-            {
-                autostartChanged = AppSettings::DisableAutostart(autostartName);
-            }
-
-            if (!autostartChanged)
-            {
-                // never throw from a slot: just tell the user
-                ShowMessageBox(m_config, StringID::AUTOSTART_FAILED, this, MsgBoxType::Warning);
-            }
-        }
-
-        if (newApName != apName || newPassword != password || newHasPassword != hasPassword)
-        {
-            VariantValue::Key("APname").Set(m_config, newApName);
-            VariantValue::Key("Password").Set(m_config, newPassword);
-            VariantValue::Key("HasPassword").Set(m_config, newHasPassword);
-
-            if (newApName != apName || newHasPassword != hasPassword || (hasPassword && newPassword != password))
-            {
-                // restart the RAOP service
-                RestartRaopService();
-            }
-        }
-        UpdateWidgets();
-        PersistSettings();
-    }
-    else
-    {
-        spdlog::debug("OnChangeAirport dismissed");
-    }
-}
-
-// Widget slot: show options dialog
+// Widget slot: the settings
 void MainDlg::OnOptions()
 {
-    using AppSettings::LatencyPreset;
+    // (where it was left the last time)
+    ShowSettings(m_settingsDlg ? m_settingsDlg->CurrentPage() : SettingsDlg::Page::Receiver);
+}
 
-    const auto latencyPreset        = AppSettings::GetLatencyPreset(m_config);
-    const auto latencyValues        = AppSettings::GetLatencyValues(m_config);
-    const bool exclusive            = AppSettings::IsExclusiveOutput(m_config);
-    const auto audioDevice          = VariantValue::Key("AudioDevice").TryGet<string>(m_config).value_or("default"s);
-    const auto logToFile            = VariantValue::Key("DebugLogFile").TryGet<bool>(m_config).value_or(false);
-    const auto noMediaControl       = VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false);
-    const auto sysMediaControl      = VariantValue::Key("SystemIntegratedMultimediaControl").TryGet<bool>(m_config).value_or(true);
-    const bool airPlay2             = VariantValue::Key("EnableAirPlay2").TryGet<bool>(m_config).value_or(true);
-    const bool losslessOnly         = VariantValue::Key("Ap2LosslessOnly").TryGet<bool>(m_config).value_or(false);
-    const bool hasPassword          = VariantValue::Key("HasPassword").TryGet<bool>(m_config).value_or(false);
-    const bool showConnectionInfo   = VariantValue::Key("ShowConnectionInfo").TryGet<bool>(m_config).value_or(true);
-    const bool checkForUpdates      = VariantValue::Key("CheckForUpdates").TryGet<bool>(m_config).value_or(true);
-    const string language           = AppSettings::GetLanguageOverride(m_config);
-    const bool forceNativeDnsSD     = VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(m_config).value_or(false);
+// Widget slot: the sound and the equalizer (a page of the settings)
+void MainDlg::OnSound()
+{
+    ShowSettings(SettingsDlg::Page::Sound);
+}
 
-    QPointer<QDialog> dlg = new QDialog(this);
-
-    dlg->setWindowTitle(GetString(StringID::DIALOG_OPTIONS));
-
-    // (installed on the dialog right away: every widget below gets a parent before it is shown or hidden)
-    QPointer<QVBoxLayout> mainLayout = new QVBoxLayout(dlg);
-
-    QPointer<QDialogButtonBox> buttonBox = new QDialogButtonBox;
-
-    buttonBox->addButton(GetString(StringID::OK), QDialogButtonBox::ButtonRole::AcceptRole);
-    buttonBox->addButton(GetString(StringID::CANCEL), QDialogButtonBox::ButtonRole::RejectRole);
-
-    dlg->connect(buttonBox, &QDialogButtonBox::accepted, dlg, &QDialog::accept);
-    dlg->connect(buttonBox, &QDialogButtonBox::rejected, dlg, &QDialog::reject);
-
-    //
-    // Playback: latency, output device, exclusive mode
-    //
-    QPointer<QFormLayout> playbackLayout = new QFormLayout;
-
-    QPointer<QComboBox> latencyDropList = new QComboBox;
-    latencyDropList->setToolTip(GetString(StringID::TOOLTIP_LATENCY));
-
-    for (const auto preset : { LatencyPreset::Minimal, LatencyPreset::Balanced, LatencyPreset::Stable, LatencyPreset::Custom })
+// the settings window: modeless, one instance; every change is applied right away
+void MainDlg::ShowSettings(SettingsDlg::Page page)
+{
+    if (m_dialogClosed || m_shutdownDone)
     {
-        latencyDropList->addItem(GetString(AppSettings::GetLatencyPresetNameId(preset)), static_cast<int>(preset));
+        return;
     }
-    latencyDropList->setCurrentIndex(max(0, latencyDropList->findData(static_cast<int>(latencyPreset))));
-    playbackLayout->addRow(GetString(StringID::LABEL_LATENCY), latencyDropList);
+    if (!m_settingsDlg)
+    {
+        m_appliedSettings = CollectSettings();
 
-    // the start buffer can be set by hand with "Custom" only
-    QPointer<QSlider> bufferingSlider = new QSlider(Qt::Orientation::Horizontal);
+        // (no parent: a window of its own, with a button in the taskbar, also while the main window is in the tray)
+        auto* dlg = new SettingsDlg(m_appliedSettings, [this](int id) { return GetString(id); }, m_config, nullptr);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->setWindowIcon(m_iconApp);
 
-    bufferingSlider->setMinimum(MIN_FILL_MS);
-    bufferingSlider->setMaximum(MAX_FILL_MS);
-    bufferingSlider->setSingleStep(10);
-    bufferingSlider->setPageStep(100);
-    bufferingSlider->setValue(clamp(latencyValues.startFillMs, MIN_FILL_MS, MAX_FILL_MS));
-    bufferingSlider->setAccessibleName(GetString(StringID::LABEL_DATA_BUFFER));
+        connect(dlg, &SettingsDlg::Changed, this, [this]()
+            {
+                if (!m_settingsDlg || m_dialogClosed)
+                {
+                    return;
+                }
+                const SettingsValues values = m_settingsDlg->Values();
+                const SettingsValues applied = std::exchange(m_appliedSettings, values);
+                ApplySettings(applied, values);
+            });
+        connect(dlg, &SettingsDlg::CheckUpdatesRequested, this, &MainDlg::OnCheckForUpdates);
+        connect(dlg, &SettingsDlg::OpenLogFolderRequested, this, &MainDlg::OnOpenLogFolder);
+        m_settingsDlg = dlg;
+    }
+    m_settingsDlg->ShowPage(page);
 
-    QPointer<QLabel> bufferingValue = new QLabel;
-    bufferingValue->setMinimumWidth(bufferingValue->fontMetrics().horizontalAdvance(QStringLiteral("0000 ms")));
+    if (m_settingsDlg->isMinimized())
+    {
+        m_settingsDlg->setWindowState(m_settingsDlg->windowState() & ~Qt::WindowMinimized);
+    }
+    m_settingsDlg->show();
+    m_settingsDlg->raise();
+    m_settingsDlg->activateWindow();
+}
 
-    QPointer<QWidget> bufferingRow = new QWidget;
-    QPointer<QHBoxLayout> bufferingLayout = new QHBoxLayout(bufferingRow);
+// the current settings, as the settings window shows them
+SettingsValues MainDlg::CollectSettings()
+{
+    const auto latencyValues = AppSettings::GetLatencyValues(m_config);
+    const string audioDevice = VariantValue::Key("AudioDevice").TryGet<string>(m_config).value_or("default"s);
 
-    bufferingLayout->setContentsMargins(0, 0, 0, 0);
-    bufferingLayout->addWidget(new QLabel(GetString(StringID::LABEL_DATA_BUFFER)));
-    bufferingLayout->addWidget(bufferingSlider, 1);
-    bufferingLayout->addWidget(bufferingValue);
-    playbackLayout->addRow(bufferingRow);
+    SettingsValues values;
 
-    QPointer<QLabel> latencyDetails = new QLabel;
-    playbackLayout->addRow(QString{}, latencyDetails);
+    // AirPlay
+    values.apName = QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config));
+    values.password = QString::fromStdString(VariantValue::Key("Password").Get<string>(m_config));
+    values.hasPassword = VariantValue::Key("HasPassword").Get<bool>(m_config);
+    values.airPlay2 = VariantValue::Key("EnableAirPlay2").TryGet<bool>(m_config).value_or(true);
+    // AirPlay 2 requires FFmpeg for audio decoding
+    values.airPlay2Supported = AirPlay2::Service::IsSupported();
+    values.forceNativeDnsSD = VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(m_config).value_or(false);
 
-    // output device: "default" follows the Windows default device
-    QPointer<QComboBox> soundDeviceDropList = new QComboBox;
+    // Now Playing
+    values.showTrackInfo = !VariantValue::Key("NoMetaInfo").TryGet<bool>(m_config).value_or(false);
+    values.showConnectionInfo = VariantValue::Key("ShowConnectionInfo").TryGet<bool>(m_config).value_or(true);
+    values.theme = std::clamp(VariantValue::Key("Theme").TryGet<int>(m_config).value_or(0), 0, 2);
+    values.spinRecord = VariantValue::Key("SpinRecord").TryGet<bool>(m_config).value_or(true);
+    values.miniPlayer = IsMiniPlayerEnabled();
+    values.miniPlayerCorner = std::clamp(VariantValue::Key("MiniPlayerCorner").TryGet<int>(m_config).value_or(3), 0, 3);
+    values.miniPlayerMode = std::clamp(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0), 0, 2);
 
-    soundDeviceDropList->addItem(GetString(StringID::LABEL_DEFAULT_DEVICE), QStringLiteral("default"));
+    // Sound: "default" follows the Windows default device
+    values.devices.emplace_back(QStringLiteral("default"), GetString(StringID::LABEL_DEFAULT_DEVICE));
 
     try
     {
@@ -3361,7 +3313,7 @@ void MainDlg::OnOptions()
         {
             if (device.first != "default"s)
             {
-                soundDeviceDropList->addItem(QString::fromStdString(device.second), QString::fromStdString(device.first));
+                values.devices.emplace_back(QString::fromStdString(device.first), QString::fromStdString(device.second));
             }
         }
     }
@@ -3369,356 +3321,378 @@ void MainDlg::OnOptions()
     {
         spdlog::error("failed to list the audio devices: {}", e.what());
     }
-    int currentDevice = soundDeviceDropList->findData(QString::fromStdString(audioDevice));
+    values.audioDevice = QString::fromStdString(audioDevice);
 
-    if (currentDevice < 0)
+    if (std::none_of(values.devices.cbegin(), values.devices.cend(), [&values](const auto& device) { return device.first == values.audioDevice; }))
     {
         // the device of the settings isn't there right now (unplugged?): keep it, unless the user picks another one
-        soundDeviceDropList->addItem(QString::fromStdString(audioDevice), QString::fromStdString(audioDevice));
-        currentDevice = soundDeviceDropList->count() - 1;
+        values.devices.emplace_back(values.audioDevice, values.audioDevice);
     }
-    soundDeviceDropList->setCurrentIndex(currentDevice);
-    playbackLayout->addRow(GetString(StringID::LABEL_SOUND_DEVICE), soundDeviceDropList);
+    values.latencyPreset = AppSettings::GetLatencyPreset(m_config);
+    values.startFillMs = latencyValues.startFillMs;
+    values.customDeviceBufferMs = latencyValues.deviceBufferMs;
+    values.exclusive = AppSettings::IsExclusiveOutput(m_config);
 
-    QPointer<QCheckBox> exclusiveOption = new QCheckBox(GetString(StringID::LABEL_EXCLUSIVE_MODE));
-    exclusiveOption->setToolTip(GetString(StringID::TOOLTIP_EXCLUSIVE_MODE));
-    exclusiveOption->setChecked(exclusive);
-    playbackLayout->addRow(exclusiveOption);
+    // Control
+    values.noMediaControl = VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false);
+    values.sysMediaControl = VariantValue::Key("SystemIntegratedMultimediaControl").TryGet<bool>(m_config).value_or(true);
 
-    QPointer<QGroupBox> playbackGroup = new QGroupBox(GetString(StringID::GROUP_PLAYBACK));
-    playbackGroup->setLayout(playbackLayout);
+    // Window and startup
+    values.trayAvailable = QSystemTrayIcon::isSystemTrayAvailable() && m_systemTray;
+    values.trayIcon = VariantValue::Key("TrayIcon").TryGet<bool>(m_config).value_or(true);
+    values.trayTrackInfo = VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false);
+    values.startMinimized = VariantValue::Key("StartMinimized").Get<bool>(m_config);
+    values.keepSticky = VariantValue::Key("KeepSticky").TryGet<bool>(m_config).value_or(false);
+    values.autostart = AppSettings::IsAutostartEnabled(AppSettings::GetAutostartName(m_strConfigName));
 
-    //
-    // AirPlay: AirPlay 2, service discovery
-    //
-    QPointer<QFormLayout> airPlayLayout = new QFormLayout;
-
-    QPointer<QCheckBox> airPlay2Option = new QCheckBox(GetString(StringID::LABEL_ENABLE_AIRPLAY2));
-    airPlay2Option->setChecked(airPlay2);
-    // AirPlay 2 requires FFmpeg for audio decoding
-    airPlay2Option->setEnabled(AirPlay2::Service::IsSupported());
-    airPlayLayout->addRow(airPlay2Option);
-
-    QPointer<QCheckBox> losslessOption = new QCheckBox(GetString(StringID::LABEL_AIRPLAY2_LOSSLESS_ONLY));
-    losslessOption->setChecked(losslessOnly);
-    losslessOption->setToolTip(GetString(StringID::TOOLTIP_AIRPLAY2_LOSSLESS_ONLY));
-    losslessOption->setEnabled(airPlay2Option->isEnabled() && airPlay2);
-    airPlayLayout->addRow(losslessOption);
-
-    dlg->connect(airPlay2Option, &QCheckBox::toggled, losslessOption, [losslessOption](bool checked)
-        {
-            if (losslessOption)
-            {
-                losslessOption->setEnabled(checked);
-            }
-        });
-
-    QPointer<QLabel> passwordNote = new QLabel(GetString(StringID::LABEL_AIRPLAY2_PASSWORD_NOTE));
-    passwordNote->setWordWrap(true);
-    airPlayLayout->addRow(passwordNote);
-
-    QPointer<QComboBox> dnsSdDropList = new QComboBox;
-
-    dnsSdDropList->addItem(GetString(StringID::LABEL_BONJOUR_IF_AVAILABLE), "bonjour");
-    dnsSdDropList->addItem(GetString(StringID::LABEL_SYSTEM), "system");
-    dnsSdDropList->setCurrentIndex(forceNativeDnsSD ? 1 : 0);
-    airPlayLayout->addRow(GetString(StringID::LABEL_DNS_SD), dnsSdDropList);
-
-    QPointer<QGroupBox> airPlayGroup = new QGroupBox(QStringLiteral("AirPlay"));
-    airPlayGroup->setLayout(airPlayLayout);
-
-    //
-    // General: language, updates, display and system integration
-    //
-    QPointer<QFormLayout> generalLayout = new QFormLayout;
-
-    QPointer<QComboBox> languageDropList = new QComboBox;
-    languageDropList->addItem(GetString(StringID::LANGUAGE_AUTOMATIC), QString{});
-
-    int currentLanguage = 0;
-    const QString languageOverride = QString::fromStdString(language);
+    // General
+    values.languages.emplace_back(GetString(StringID::LANGUAGE_AUTOMATIC), QString{});
+    values.languageIndex = 0;
+    const QString languageOverride = QString::fromStdString(AppSettings::GetLanguageOverride(m_config));
 
     for (const auto& entry : AppSettings::GetLanguages())
     {
         const QString code = QString::fromUtf8(entry.code);
 
-        languageDropList->addItem(QString::fromUtf8(entry.nativeName), code);
+        values.languages.emplace_back(QString::fromUtf8(entry.nativeName), code);
 
         // (compared by the language only: older versions stored e.g. "de-de")
-        if (currentLanguage == 0 && languageOverride.size() >= 2 &&
+        if (values.languageIndex == 0 && languageOverride.size() >= 2 &&
             code.left(2).compare(languageOverride.left(2), Qt::CaseInsensitive) == 0)
         {
-            currentLanguage = languageDropList->count() - 1;
+            values.languageIndex = static_cast<int>(values.languages.size()) - 1;
         }
     }
-    if (currentLanguage == 0 && !languageOverride.isEmpty())
+    if (values.languageIndex == 0 && !languageOverride.isEmpty())
     {
         // a language of the settings we don't offer: keep it selectable
-        languageDropList->addItem(languageOverride, languageOverride);
-        currentLanguage = languageDropList->count() - 1;
+        values.languages.emplace_back(languageOverride, languageOverride);
+        values.languageIndex = static_cast<int>(values.languages.size()) - 1;
     }
-    languageDropList->setCurrentIndex(currentLanguage);
-    generalLayout->addRow(GetString(StringID::LABEL_LANGUAGE), languageDropList);
+    values.checkForUpdates = VariantValue::Key("CheckForUpdates").TryGet<bool>(m_config).value_or(true);
+    values.logToFile = VariantValue::Key("DebugLogFile").TryGet<bool>(m_config).value_or(false);
 
-    QPointer<QCheckBox> checkForUpdatesOption = new QCheckBox(GetString(StringID::LABEL_CHECK_UPDATES));
-    checkForUpdatesOption->setChecked(checkForUpdates);
-    generalLayout->addRow(checkForUpdatesOption);
+    return values;
+}
 
-    QPointer<QCheckBox> connectionInfoOption = new QCheckBox(GetString(StringID::LABEL_SHOW_CONNECTION_DETAILS));
-    connectionInfoOption->setChecked(showConnectionInfo);
-    generalLayout->addRow(connectionInfoOption);
+// GUI thread: applies the changed settings
+void MainDlg::ApplySettings(const SettingsValues& initial, const SettingsValues& values)
+{
+    using AppSettings::LatencyPreset;
 
-    QPointer<QCheckBox> mediaControlOption = new QCheckBox(GetString(StringID::LABEL_DISABLE_MM_CONTROL));
-    mediaControlOption->setChecked(noMediaControl);
-    generalLayout->addRow(mediaControlOption);
-
-    QPointer<QCheckBox> sysMMControlOption = new QCheckBox(GetString(StringID::LABEL_ENABLE_SYS_MM_CONTROL));
-    sysMMControlOption->setChecked(sysMediaControl);
-    generalLayout->addRow(sysMMControlOption);
-
-    QPointer<QCheckBox> logToFileOption = new QCheckBox(GetString(StringID::LABEL_LOG_TO_FILE));
-    logToFileOption->setChecked(logToFile);
-    generalLayout->addRow(logToFileOption);
-
-    QPointer<QGroupBox> generalGroup = new QGroupBox(GetString(StringID::GROUP_GENERAL));
-    generalGroup->setLayout(generalLayout);
-
-    mainLayout->addWidget(playbackGroup);
-    mainLayout->addWidget(airPlayGroup);
-    mainLayout->addWidget(generalGroup);
-    mainLayout->addWidget(buttonBox);
+    // all changes which need a restart of the RAOP service are collected: one restart only
+    bool restartRaopService = false;
+    bool languageChanged = false;
 
     //
-    // dynamic parts (all widgets have their parent by now)
+    // window and startup
     //
-    const int customDeviceBufferMs = latencyValues.deviceBufferMs;
-
-    const auto updateLatencyWidgets = [this, latencyDropList, bufferingSlider, bufferingValue, bufferingRow, latencyDetails, customDeviceBufferMs]()
+    if (values.trayIcon != initial.trayIcon)
     {
-        if (!latencyDropList || !bufferingSlider || !bufferingValue || !bufferingRow || !latencyDetails)
+        VariantValue::Key("TrayIcon").Set(m_config, values.trayIcon);
+        ConfigureSystemTray();
+    }
+    if (values.keepSticky != initial.keepSticky)
+    {
+        VariantValue::Key("KeepSticky").Set(m_config, values.keepSticky);
+
+        // (changing the flags hides the window)
+        const bool visible = isVisible();
+        setWindowFlag(Qt::WindowStaysOnTopHint, values.keepSticky);
+
+        if (visible)
         {
-            return;
+            PrepareShowWindow();
+            show();
         }
-        const auto preset = static_cast<LatencyPreset>(latencyDropList->currentData().toInt());
-        const bool custom = preset == LatencyPreset::Custom;
-        const auto presetValues = AppSettings::GetPresetValues(preset);
-
-        // "Custom" keeps the device buffer of the settings
-        const int startFillMs = custom ? bufferingSlider->value() : presetValues.startFillMs;
-        const int deviceBufferMs = custom ? customDeviceBufferMs : presetValues.deviceBufferMs;
-
-        bufferingValue->setText(QString::number(bufferingSlider->value()) + QStringLiteral(" ms"));
-        bufferingRow->setVisible(custom);
-        latencyDetails->setText(GetString(StringID::LATENCY_DETAILS).arg(startFillMs).arg(deviceBufferMs));
-    };
-    dlg->connect(latencyDropList, &QComboBox::currentIndexChanged, dlg.data(), [updateLatencyWidgets](int)
-        {
-            updateLatencyWidgets();
-        });
-    dlg->connect(bufferingSlider, &QSlider::valueChanged, dlg.data(), [updateLatencyWidgets](int)
-        {
-            updateLatencyWidgets();
-        });
-    updateLatencyWidgets();
-
-    // a password turns AirPlay 2 off (see RaopServer)
-    const auto updatePasswordNote = [passwordNote, airPlay2Option, hasPassword]()
+    }
+    if (values.theme != initial.theme)
     {
-        if (passwordNote && airPlay2Option)
+        VariantValue::Key("Theme").Set(m_config, values.theme);
+        ui::Theme::Instance().SetSchemePreference(static_cast<ui::SchemePreference>(std::clamp(values.theme, 0, 2)));
+    }
+    if (values.spinRecord != initial.spinRecord)
+    {
+        VariantValue::Key("SpinRecord").Set(m_config, values.spinRecord);
+        m_view->SetSpinEnabled(values.spinRecord);
+
+        if (m_miniPlayer)
         {
-            passwordNote->setVisible(hasPassword && airPlay2Option->isChecked());
+            m_miniPlayer->SetSpinEnabled(values.spinRecord);
         }
-    };
-    dlg->connect(airPlay2Option, &QCheckBox::toggled, dlg.data(), [updatePasswordNote](bool)
-        {
-            updatePasswordNote();
-        });
-    updatePasswordNote();
-
-    // the dialog (and all its children) is deleted when leaving
-    const auto deleteDialog = qScopeGuard([&dlg]() { delete dlg.data(); });
-
-    if (QDialog::Accepted == dlg->exec() && !m_dialogClosed)
+    }
+    if (values.trayTrackInfo != initial.trayTrackInfo)
     {
-        // all changes which need a restart of the RAOP service are collected: one restart only
-        bool restartRaopService = false;
-        bool languageChanged = false;
+        VariantValue::Key("TrayTrackInfo").Set(m_config, values.trayTrackInfo);
 
-        const auto newLatencyPreset     = static_cast<LatencyPreset>(latencyDropList->currentData().toInt());
-        const int newStartFill          = bufferingSlider->value();
-        const bool newExclusive         = exclusiveOption->isChecked();
-        const string newAudioDevice     = soundDeviceDropList->currentData().toString().toStdString();
-        const bool newLogToFile         = logToFileOption->isChecked();
-        const bool newNoMediaControl    = mediaControlOption->isChecked();
-        const bool newSysMediaControl   = sysMMControlOption->isChecked();
-        const bool newAirPlay2          = airPlay2Option->isChecked();
-        const bool newLosslessOnly      = losslessOption->isChecked();
-        const bool newShowConnectionInfo = connectionInfoOption->isChecked();
-        const bool newCheckForUpdates   = checkForUpdatesOption->isChecked();
-        const bool newForceNativeDnsSD  = dnsSdDropList->currentData().toString().toStdString() == "system"s;
-
-        if (newForceNativeDnsSD != forceNativeDnsSD)
+        if (m_trayTrackInfoAction)
         {
-            VariantValue::Key("ForceNativeDnsSD").Set(m_config, newForceNativeDnsSD);
-            auto dnsSD = MakeShared<DnsSD>(forceNativeDnsSD);
-            
-            if (dnsSD->SetForceNative(newForceNativeDnsSD))
+            m_trayTrackInfoAction->setChecked(values.trayTrackInfo);
+        }
+        UpdateTrayToolTip();
+    }
+    if (values.miniPlayer != initial.miniPlayer || values.miniPlayerMode != initial.miniPlayerMode ||
+        values.miniPlayerCorner != initial.miniPlayerCorner)
+    {
+        VariantValue::Key("MiniPlayer").Set(m_config, values.miniPlayer);
+        VariantValue::Key("MiniPlayerMode").Set(m_config, values.miniPlayerMode);
+        VariantValue::Key("MiniPlayerCorner").Set(m_config, values.miniPlayerCorner);
+
+        if (m_miniPlayer && values.miniPlayerCorner != initial.miniPlayerCorner)
+        {
+            m_miniPlayer->SetCorner(static_cast<ui::ScreenCorner>(values.miniPlayerCorner), this);
+            m_miniPlayer->PlaceInCorner(m_miniPlayer->isVisible());
+        }
+        m_miniPlayerDismissed = false;
+        UpdateMiniPlayer();
+    }
+    if (values.startMinimized != initial.startMinimized)
+    {
+        VariantValue::Key("StartMinimized").Set(m_config, values.startMinimized);
+    }
+    if (values.autostart != initial.autostart)
+    {
+        const wstring autostartName = AppSettings::GetAutostartName(m_strConfigName);
+        bool autostartChanged = false;
+
+        if (values.autostart)
+        {
+            // "<exe>" --background [-config=<name>]: just the tray icon after the logon
+            const wstring autostartCommand = AppSettings::BuildAutostartCommand(m_strConfigName);
+
+            if (autostartCommand.empty())
             {
-                dnsSD.Clear();
-
-                spdlog::info("Successfully changed DnsSD to {}", newForceNativeDnsSD ? "native" : "bonjour");
-                // restart the RAOP service
-                restartRaopService = true;
+                spdlog::error("could not get file path: {}", ::GetLastError());
             }
             else
             {
-                spdlog::info("*Failed* to change DnsSD to {}", newForceNativeDnsSD ? "native" : "bonjour");
+                autostartChanged = AppSettings::EnableAutostart(autostartName, autostartCommand);
             }
         }
-        if (newNoMediaControl != noMediaControl)
+        else
         {
-            VariantValue::Key("NoMediaControl").Set(m_config, newNoMediaControl);
-            m_mediaControlEnabled = !newNoMediaControl;
-            UpdateMMState();
-
-            // (serialized with the RAOP service (re-)starts)
-            m_raopWorker.emplace_back([this]() -> void
-                {
-                    try
-                    {
-                        ConfigureDacpBrowser();
-                    }
-                    catch (const exception& e)
-                    {
-                        spdlog::error("failed to configure the DACP browser: {}", e.what());
-                    }
-                });
+            autostartChanged = AppSettings::DisableAutostart(autostartName);
         }
-        if (newSysMediaControl != sysMediaControl)
-        {
-            VariantValue::Key("SystemIntegratedMultimediaControl").Set(m_config, newSysMediaControl);
-            m_multimediaStateReceiver->Configure(newSysMediaControl);
 
-            if (newSysMediaControl)
+        if (!autostartChanged)
+        {
+            // never throw from a slot: just tell the user
+            ShowMessageBox(m_config, StringID::AUTOSTART_FAILED, m_settingsDlg ? static_cast<QWidget*>(m_settingsDlg.data()) : this,
+                MsgBoxType::Warning);
+        }
+    }
+
+    //
+    // AirPlay: name and password
+    //
+    if (values.apName != initial.apName || values.password != initial.password || values.hasPassword != initial.hasPassword)
+    {
+        VariantValue::Key("APname").Set(m_config, values.apName.toStdString());
+        VariantValue::Key("Password").Set(m_config, values.password.toStdString());
+        VariantValue::Key("HasPassword").Set(m_config, values.hasPassword);
+
+        if (values.apName != initial.apName || values.hasPassword != initial.hasPassword ||
+            (initial.hasPassword && values.password != initial.password))
+        {
+            restartRaopService = true;
+        }
+    }
+
+    //
+    // Now Playing: track info ("MetaInfo"), connection details
+    //
+    if (values.showTrackInfo != initial.showTrackInfo)
+    {
+        VariantValue::Key("NoMetaInfo").Set(m_config, !values.showTrackInfo);
+
+        if (values.showTrackInfo)
+        {
+            shared_ptr<RaopServer> raopServer;
             {
-                UpdateMMState();
-                m_multimediaStateReceiver->OnUpdatePlayState(m_isPlaying);
-                m_multimediaStateReceiver->OnUpdateTrackInfo();
+                const lock_guard<mutex> guard(m_mtx);
+                raopServer = m_raopServer;
+            }
+            if (raopServer && !raopServer->m_metaInfo)
+            {
+                restartRaopService = true;
             }
         }
-        if (newAirPlay2 != airPlay2)
-        {
-            VariantValue::Key("EnableAirPlay2").Set(m_config, newAirPlay2);
+        UpdateNowPlaying();
+    }
+    if (values.showConnectionInfo != initial.showConnectionInfo)
+    {
+        VariantValue::Key("ShowConnectionInfo").Set(m_config, values.showConnectionInfo);
+        OnConnectionInfo(m_connectionInfo);
+    }
 
+    //
+    // AirPlay: service discovery, AirPlay 2
+    //
+    if (values.forceNativeDnsSD != initial.forceNativeDnsSD)
+    {
+        VariantValue::Key("ForceNativeDnsSD").Set(m_config, values.forceNativeDnsSD);
+        auto dnsSD = MakeShared<DnsSD>(initial.forceNativeDnsSD);
+
+        if (dnsSD->SetForceNative(values.forceNativeDnsSD))
+        {
+            dnsSD.Clear();
+
+            spdlog::info("Successfully changed DnsSD to {}", values.forceNativeDnsSD ? "native" : "bonjour");
             // restart the RAOP service
             restartRaopService = true;
         }
-        if (newLosslessOnly != losslessOnly)
+        else
         {
-            // read by the AirPlay 2 service with every connection
-            VariantValue::Key("Ap2LosslessOnly").Set(m_config, newLosslessOnly);
-        }
-        if (newShowConnectionInfo != showConnectionInfo)
-        {
-            VariantValue::Key("ShowConnectionInfo").Set(m_config, newShowConnectionInfo);
-            m_labelConnectionInfo->setVisible(newShowConnectionInfo && !m_labelConnectionInfo->text().isEmpty());
-        }
-        if (newLogToFile != logToFile)
-        {
-            VariantValue::Key("DebugLogFile").Set(m_config, newLogToFile);
-            EnableLogToFile(newLogToFile, LOG_FILE_NAME);
-        }
-        if (newCheckForUpdates != checkForUpdates)
-        {
-            VariantValue::Key("CheckForUpdates").Set(m_config, newCheckForUpdates);
-
-            if (m_updateChecker)
-            {
-                m_updateChecker->SetAutomatic(newCheckForUpdates);
-            }
-        }
-        if (languageDropList->currentIndex() != currentLanguage)
-        {
-            const string newLanguage = languageDropList->currentData().toString().toStdString();
-
-            if (newLanguage.empty())
-            {
-                // automatic: the Windows display language
-                VariantValue::Key("Language").Remove(m_config);
-            }
-            else
-            {
-                VariantValue::Key("Language").Set(m_config, newLanguage);
-            }
-            languageChanged = true;
-        }
-
-        // playback: used by the next session
-        bool playbackChanged = false;
-
-        if (newLatencyPreset != latencyPreset ||
-            (newLatencyPreset == LatencyPreset::Custom && newStartFill != latencyValues.startFillMs))
-        {
-            AppSettings::SetLatencyPreset(m_config, newLatencyPreset,
-                newLatencyPreset == LatencyPreset::Custom ? optional<int>(newStartFill) : optional<int>{});
-            playbackChanged = true;
-        }
-        if (newExclusive != exclusive)
-        {
-            AppSettings::SetExclusiveOutput(m_config, newExclusive);
-            playbackChanged = true;
-        }
-        if (newAudioDevice != audioDevice)
-        {
-            VariantValue::Key("AudioDevice").Set(m_config, newAudioDevice);
-            playbackChanged = true;
-        }
-        if (playbackChanged)
-        {
-            AppSettings::ApplyOutputOptions(m_config);
-
-            // a running session keeps its buffers and device: restart it to use the new ones
-            if (HasActiveSession())
-            {
-                restartRaopService = true;
-            }
-            // the latency preset and the output mode are part of the connection details
-            OnConnectionInfo(m_connectionInfo);
-        }
-        PersistSettings();
-
-        if (restartRaopService)
-        {
-            RestartRaopService();
-        }
-        if (languageChanged)
-        {
-            ShowMessageBox(m_config, StringID::LANGUAGE_RESTART, this);
+            spdlog::info("*Failed* to change DnsSD to {}", values.forceNativeDnsSD ? "native" : "bonjour");
         }
     }
-    else
+    if (values.airPlay2 != initial.airPlay2)
     {
-        spdlog::debug("OnOptions dismissed");
+        VariantValue::Key("EnableAirPlay2").Set(m_config, values.airPlay2);
+
+        // restart the RAOP service
+        restartRaopService = true;
+    }
+
+    //
+    // control
+    //
+    if (values.noMediaControl != initial.noMediaControl)
+    {
+        VariantValue::Key("NoMediaControl").Set(m_config, values.noMediaControl);
+        m_mediaControlEnabled = !values.noMediaControl;
+        UpdateMMState();
+
+        // (serialized with the RAOP service (re-)starts)
+        m_raopWorker.emplace_back([this]() -> void
+            {
+                try
+                {
+                    ConfigureDacpBrowser();
+                }
+                catch (const exception& e)
+                {
+                    spdlog::error("failed to configure the DACP browser: {}", e.what());
+                }
+            });
+    }
+    if (values.sysMediaControl != initial.sysMediaControl)
+    {
+        VariantValue::Key("SystemIntegratedMultimediaControl").Set(m_config, values.sysMediaControl);
+        m_multimediaStateReceiver->Configure(values.sysMediaControl);
+
+        if (values.sysMediaControl)
+        {
+            UpdateMMState();
+            m_multimediaStateReceiver->OnUpdatePlayState(m_isPlaying);
+            m_multimediaStateReceiver->OnUpdateTrackInfo();
+        }
+    }
+
+    //
+    // general
+    //
+    if (values.logToFile != initial.logToFile)
+    {
+        VariantValue::Key("DebugLogFile").Set(m_config, values.logToFile);
+        EnableLogToFile(values.logToFile, LOG_FILE_NAME);
+    }
+    if (values.checkForUpdates != initial.checkForUpdates)
+    {
+        VariantValue::Key("CheckForUpdates").Set(m_config, values.checkForUpdates);
+
+        if (m_updateChecker)
+        {
+            m_updateChecker->SetAutomatic(values.checkForUpdates);
+        }
+    }
+    if (values.languageIndex != initial.languageIndex && values.languageIndex >= 0 &&
+        values.languageIndex < static_cast<int>(values.languages.size()))
+    {
+        const string newLanguage = values.languages[static_cast<size_t>(values.languageIndex)].second.toStdString();
+
+        if (newLanguage.empty())
+        {
+            // automatic: the Windows display language
+            VariantValue::Key("Language").Remove(m_config);
+        }
+        else
+        {
+            VariantValue::Key("Language").Set(m_config, newLanguage);
+        }
+        languageChanged = true;
+    }
+
+    //
+    // playback: used by the next session
+    //
+    bool playbackChanged = false;
+
+    if (values.latencyPreset != initial.latencyPreset ||
+        (values.latencyPreset == LatencyPreset::Custom && values.startFillMs != initial.startFillMs))
+    {
+        AppSettings::SetLatencyPreset(m_config, values.latencyPreset,
+            values.latencyPreset == LatencyPreset::Custom ? optional<int>(values.startFillMs) : optional<int>{});
+        playbackChanged = true;
+    }
+    if (values.exclusive != initial.exclusive)
+    {
+        AppSettings::SetExclusiveOutput(m_config, values.exclusive);
+        playbackChanged = true;
+    }
+    if (values.audioDevice != initial.audioDevice)
+    {
+        VariantValue::Key("AudioDevice").Set(m_config, values.audioDevice.toStdString());
+        playbackChanged = true;
+    }
+    if (playbackChanged)
+    {
+        AppSettings::ApplyOutputOptions(m_config);
+
+        // a running session keeps its buffers and device: restart it to use the new ones
+        if (HasActiveSession())
+        {
+            restartRaopService = true;
+        }
+        // the latency preset and the output mode are part of the connection details
+        OnConnectionInfo(m_connectionInfo);
+    }
+    UpdateWidgets();
+    PersistSettings();
+
+    if (restartRaopService)
+    {
+        RestartRaopService();
+    }
+    if (languageChanged)
+    {
+        // (the settings window tells that it takes effect after a restart)
+        spdlog::info("language changed: takes effect after a restart");
     }
 }
 
-// Widget slot: Edit -> Sound... (modeless, one instance)
-void MainDlg::OnSound()
+// the folder of the log file (SonoraPlay.log) in the Explorer
+void MainDlg::OnOpenLogFolder()
 {
-    if (m_dialogClosed)
-    {
-        return;
-    }
-    if (!m_soundDlg)
-    {
-        auto* soundDlg = new SoundDlg(this, m_config);
+    // (where EnableLogToFile writes it: the user's home folder)
+    const QString folder = QDir::fromNativeSeparators(QString::fromLocal8Bit(GetHomeDirectoryA().c_str()));
+    const QString logFile = QDir(folder).filePath(QString::fromLocal8Bit(LOG_FILE_NAME));
 
-        soundDlg->setAttribute(Qt::WA_DeleteOnClose);
-        m_soundDlg = soundDlg;
+    if (QFileInfo::exists(logFile))
+    {
+        // the folder, with the log file selected
+        const QString argument = QStringLiteral("/select,\"%1\"").arg(QDir::toNativeSeparators(logFile));
+        const wstring parameters = argument.toStdWString();
+
+        if (reinterpret_cast<INT_PTR>(::ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL)) > 32)
+        {
+            return;
+        }
     }
-    m_soundDlg->show();
-    m_soundDlg->raise();
-    m_soundDlg->activateWindow();
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(folder)))
+    {
+        spdlog::error("failed to open the folder {}", folder.toStdString());
+    }
 }
 
 // Widget slot: Help -> Check for updates...
@@ -3753,7 +3727,8 @@ void MainDlg::OnUpdateCheckFinished(int status, QString version, QString url, bo
     {
         m_manualUpdateCheck = false;
 
-        QMessageBox msgBox(this);
+        // (on top of the settings, if they are open)
+        QMessageBox msgBox(m_settingsDlg && m_settingsDlg->isVisible() ? static_cast<QWidget*>(m_settingsDlg.data()) : this);
 
         msgBox.setWindowIcon(m_iconApp);
 

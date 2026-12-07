@@ -42,7 +42,7 @@ namespace Localization::English
 			return "E&dit"s;
 
 		case StringID::MENU_OPTIONS:
-			return "&Options..."s;
+			return "&Settings..."s;
 
 		case StringID::MENU_HELP:
 			return "&Help"s;
@@ -105,7 +105,7 @@ namespace Localization::English
 			return "Start with Windows"s;
 
 		case StringID::DIALOG_OPTIONS:
-			return "Options"s;
+			return "Settings"s;
 
 		case StringID::LABEL_DATA_BUFFER:
 			return "Start buffer"s;
@@ -220,12 +220,6 @@ namespace Localization::English
 
 		case StringID::TOOLTIP_EXCLUSIVE_MODE:
 			return "Sonora Play takes the device for itself: other apps can't play sound on it meanwhile,\nand the Windows volume and sound effects are bypassed."s;
-
-		case StringID::LABEL_AIRPLAY2_LOSSLESS_ONLY:
-			return "Ask for lossless audio (ALAC, experimental)"s;
-
-		case StringID::TOOLTIP_AIRPLAY2_LOSSLESS_ONLY:
-			return "Tells the iPhone that only Apple Lossless is accepted for AirPlay 2, instead of AAC.\nIf the iPhone then plays with a delay of about 2 seconds or doesn't connect, switch it off again.\nTakes effect with the next connection."s;
 
 		case StringID::LABEL_AIRPLAY2_PASSWORD_NOTE:
 			return "AirPlay 2 doesn't work with a password: while one is set, only AirPlay 1 is offered."s;
@@ -372,6 +366,313 @@ namespace Localization::English
 
 		case StringID::CONNECTION_EXCLUSIVE:
 			return "exclusive mode"s;
+
+		//
+		// the redesigned UI
+		//
+		case StringID::STATUS_STARTING:
+			return "Starting…"s;
+
+		case StringID::STATUS_PLAYING_FROM:
+			// %1: the sender (e.g. "iPhone 15 Pro")
+			return "Playing from %1"s;
+
+		case StringID::NOW_PLAYING_WAITING:
+			return "Waiting for connection"s;
+
+		case StringID::NOW_PLAYING_HINT:
+			// %1: the AirPlay name of this receiver
+			return "On your iPhone, open Control Center, tap AirPlay and choose “%1”."s;
+
+
+		case StringID::ACCESSIBLE_PROGRESS:
+			return "Playback position"s;
+
+		case StringID::ACCESSIBLE_VOLUME_LEVEL:
+			return "Volume"s;
+
+		case StringID::HINT_CLOSE_TO_TRAY:
+			return "Sonora Play keeps running in the tray. Quit it from the tray menu."s;
+
+
+
+
+		case StringID::SECTION_ABOUT:
+			return "About"s;
+
+		case StringID::LABEL_REQUIRE_PASSWORD:
+			return "Require password"s;
+
+		case StringID::LABEL_SHOW_TRACK_INFO:
+			return "Show track info"s;
+
+		case StringID::SUBTITLE_SHOW_TRACK_INFO:
+			return "Title, artist and album art"s;
+
+		case StringID::LABEL_CONNECTION_DETAILS:
+			return "Show connection details"s;
+
+		case StringID::SUBTITLE_CONNECTION_DETAILS:
+			return "AirPlay version, codec and format"s;
+
+		case StringID::LABEL_MEDIA_CONTROLS:
+			return "Control the sender"s;
+
+		case StringID::SUBTITLE_MEDIA_CONTROLS:
+			return "Play, pause, skip and volume from Sonora Play and the media keys"s;
+
+
+
+		case StringID::LATENCY_SHORT_MINIMAL:
+			return "Minimal"s;
+
+		case StringID::LATENCY_SHORT_BALANCED:
+			return "Balanced"s;
+
+		case StringID::LATENCY_SHORT_STABLE:
+			return "Stable"s;
+
+
+		case StringID::SWITCH_ON:
+			return "On"s;
+
+		case StringID::SWITCH_OFF:
+			return "Off"s;
+
+		case StringID::CROSSFEED_OFF:
+			return "Off"s;
+
+		case StringID::SUBTITLE_EQUALIZER:
+			return "10 bands from 31 Hz to 16 kHz"s;
+
+		case StringID::SUBTITLE_PREAMP:
+			return "Lowers the level before the equalizer, so that raised bands don't distort"s;
+
+		case StringID::EQ_HINT:
+			return "The equalizer works on everything Sonora Play plays, with AirPlay 1 and AirPlay 2. Changes are heard right away."s;
+
+		case StringID::EQ_DISABLED:
+			return "Off"s;
+
+		case StringID::SUBTITLE_EQUALIZER_NAV:
+			return "10 bands, presets and preamp"s;
+
+		case StringID::PAGE_RECEIVER:
+			return "Receiver"s;
+
+		case StringID::PAGE_CONTROL:
+			return "Control"s;
+
+		case StringID::PAGE_WINDOW:
+			return "Window and mini player"s;
+
+		case StringID::PAGE_SYSTEM:
+			return "System"s;
+
+		case StringID::GROUP_CONNECTION:
+			return "Connection"s;
+
+		case StringID::GROUP_NETWORK:
+			return "Network"s;
+
+		case StringID::GROUP_OUTPUT:
+			return "Output"s;
+
+		case StringID::GROUP_PROCESSING:
+			return "Processing"s;
+
+		case StringID::GROUP_TRAY:
+			return "System tray"s;
+
+		case StringID::GROUP_MAIN_WINDOW:
+			return "Main window"s;
+
+		case StringID::GROUP_STARTUP:
+			return "Startup"s;
+
+		case StringID::GROUP_UPDATES_LANGUAGE:
+			return "Updates and language"s;
+
+		case StringID::GROUP_DIAGNOSTICS:
+			return "Diagnostics"s;
+
+		case StringID::SUBTITLE_AIRPLAY_NAME:
+			return "How this PC shows up in the AirPlay list of your iPhone, iPad or Mac"s;
+
+		case StringID::SUBTITLE_REQUIRE_PASSWORD:
+			return "Senders have to enter it before they can play"s;
+
+		case StringID::SUBTITLE_PASSWORD:
+			return "Asked for when a sender connects"s;
+
+		case StringID::SUBTITLE_PASSWORD_EMPTY:
+			return "Enter a password, otherwise none is required"s;
+
+		case StringID::SUBTITLE_AIRPLAY2:
+			return "Buffered audio from iOS 11, macOS 10.13 and newer. AirPlay 1 always works"s;
+
+		case StringID::SUBTITLE_AIRPLAY2_UNAVAILABLE:
+			return "Not available in this build (FFmpeg is missing)"s;
+
+		case StringID::SUBTITLE_DNS_SD:
+			return "How the receiver announces itself on the network"s;
+
+		case StringID::SUBTITLE_SOUND_DEVICE:
+			return "Where the sound comes out"s;
+
+		case StringID::SUBTITLE_START_BUFFER:
+			return "How much audio is buffered before playback starts"s;
+
+		case StringID::LABEL_LATENCY_MODE:
+			return "Mode"s;
+
+		case StringID::LABEL_SMTC:
+			return "Windows media overlay"s;
+
+		case StringID::SUBTITLE_SMTC:
+			return "The track and the controls in the volume overlay and on the lock screen"s;
+
+		case StringID::SUBTITLE_TRAY_ICON:
+			return "Closing the window keeps Sonora Play running in the tray"s;
+
+		case StringID::SUBTITLE_TRAY_TRACK_INFO:
+			return "A notification with each new track while the window is hidden"s;
+
+		case StringID::LABEL_THEME:
+			return "Theme"s;
+
+		case StringID::THEME_SYSTEM:
+			return "System"s;
+
+		case StringID::THEME_LIGHT:
+			return "Light"s;
+
+		case StringID::THEME_DARK:
+			return "Dark"s;
+
+		case StringID::SUBTITLE_THEME:
+			return "Light, dark or like Windows"s;
+
+		case StringID::SUBTITLE_KEEP_STICKY:
+			return "The main window stays above other windows"s;
+
+		case StringID::LABEL_SPIN_RECORD:
+			return "Spin the record"s;
+
+		case StringID::SUBTITLE_SPIN_RECORD:
+			return "The record turns while music is playing"s;
+
+		case StringID::LABEL_MINI_PLAYER:
+			return "Mini player"s;
+
+		case StringID::SUBTITLE_MINI_PLAYER:
+			return "A small player in a corner of the screen, above all windows"s;
+
+		case StringID::LABEL_MINI_CORNER:
+			return "Corner"s;
+
+		case StringID::SUBTITLE_MINI_CORNER:
+			return "You can also drag the mini player into another corner"s;
+
+		case StringID::CORNER_TOP_LEFT:
+			return "Top left"s;
+
+		case StringID::CORNER_TOP_RIGHT:
+			return "Top right"s;
+
+		case StringID::CORNER_BOTTOM_LEFT:
+			return "Bottom left"s;
+
+		case StringID::CORNER_BOTTOM_RIGHT:
+			return "Bottom right"s;
+
+		case StringID::LABEL_MINI_WHEN:
+			return "Show by itself"s;
+
+		case StringID::SUBTITLE_MINI_WHEN:
+			return "While a device is connected"s;
+
+		case StringID::MINI_WHEN_MINIMIZED:
+			return "When the main window is minimized"s;
+
+		case StringID::MINI_WHEN_ALWAYS:
+			return "Always"s;
+
+		case StringID::MINI_WHEN_MANUALLY:
+			return "Never, only with the button"s;
+
+		case StringID::SUBTITLE_AUTOSTART:
+			return "Starts in the tray after you sign in"s;
+
+		case StringID::SUBTITLE_START_MINIMIZED:
+			return "Starts without opening the window"s;
+
+		case StringID::SUBTITLE_CHECK_UPDATES:
+			return "A notification when a new version is out"s;
+
+		case StringID::SUBTITLE_LANGUAGE:
+			return "Takes effect after a restart"s;
+
+		case StringID::SUBTITLE_LOG_TO_FILE:
+			return "Helps to find problems"s;
+
+		case StringID::LABEL_LOG_FOLDER:
+			return "Log file"s;
+
+		case StringID::SUBTITLE_LOG_FOLDER:
+			return "SonoraPlay.log in your user folder"s;
+
+		case StringID::BUTTON_OPEN_FOLDER:
+			return "Open folder"s;
+
+		case StringID::SEARCH_PLACEHOLDER:
+			return "Find a setting"s;
+
+		case StringID::SEARCH_TITLE:
+			return "Search"s;
+
+		case StringID::SEARCH_FOUND:
+			return "Found: %1"s;
+
+		case StringID::SEARCH_NOTHING_FOUND:
+			return "Nothing found. Try another word."s;
+
+		case StringID::ABOUT_PROJECT_PAGE:
+			return "Project page"s;
+
+		case StringID::ABOUT_PROTOCOLS:
+			return "Protocols"s;
+
+		case StringID::ABOUT_PROTOCOLS_VALUE:
+			return "AirPlay 1 and AirPlay 2"s;
+
+		case StringID::ABOUT_BASED_ON:
+			return "Based on"s;
+
+		case StringID::SHOW_PASSWORD:
+			return "Show password"s;
+
+		case StringID::UNIT_MS:
+			return "ms"s;
+
+		case StringID::BUTTON_SETTINGS:
+			return "Settings"s;
+
+		case StringID::BUTTON_SOUND_EQ:
+			return "Sound and equalizer"s;
+
+		case StringID::BUTTON_MINI_PLAYER:
+			return "Mini player"s;
+
+		case StringID::MINI_OPEN:
+			return "Open Sonora Play"s;
+
+		case StringID::MINI_HIDE:
+			return "Hide the mini player"s;
+
+		case StringID::ACCESSIBLE_RECORD:
+			return "Record"s;
+
 		}
 		throw runtime_error("undefined string-id");
 	}

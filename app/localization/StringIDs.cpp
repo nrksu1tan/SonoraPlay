@@ -1,5 +1,6 @@
 #include "StringIDs.h"
 #include <assert.h>
+#include <QApplication>
 #include <QIcon>
 #include <QMessageBox>
 
@@ -22,7 +23,8 @@ int ShowMessageBox(const SharedPtr<IValueCollection>& config, int message, void*
 {
 	QMessageBox msgBox(static_cast<QWidget*>(parent));
 
-	msgBox.setWindowIcon(QIcon(":/SonoraPlay.png"));
+	// (the app icon, drawn by ui::AppIcon)
+	msgBox.setWindowIcon(QApplication::windowIcon());
 	msgBox.setIcon(static_cast<QMessageBox::Icon>(type));
 
 	msgBox.setText(GetLanguageManager(config)->GetString(message).c_str());
