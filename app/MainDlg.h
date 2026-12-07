@@ -17,6 +17,7 @@
 #include <QAction>
 #include <QSharedMemory>
 #include <QTimer>
+#include <QDialog>
 
 #include <future>
 #include <atomic>
@@ -40,6 +41,7 @@
 #include "ThreadPool.h"
 
 class TimeLabel;
+class UpdateChecker;
 
 //
 // based on Qt example: https://doc.qt.io/qt-6/qtwidgets-layouts-basiclayouts-example.html
@@ -58,9 +60,13 @@ public:
     MainDlg(QApplication* app,
         const SharedPtr<IValueCollection>& config,
         const std::string& configName,
+        bool startInBackground,
         std::shared_ptr<IMultimediaStateReceiver>&& multimediaStateReceiver,
         std::function<bool()> saveConfig);
     ~MainDlg();
+
+    // Shows the window, or (--background, "start minimized to tray") just the tray icon. GUI thread only.
+    void Start();
 
     // Stops all services and threads, saves the settings. Idempotent, GUI thread only.
     // Used by closeEvent, QCoreApplication::aboutToQuit and the destructor.
@@ -85,6 +91,9 @@ private:
     void SendDacpCommandSync(const std::string& cmd);   // blocks for up to ~600ms: never call it on the GUI- or keyboard hook-thread
     bool IsRemoteControlAvailable() const;
     bool IsSystemMediaControlActive() const noexcept;
+    bool HasActiveSession();
+    bool CanHideToTray() const;
+    void InitializeSystemIntegration();
 
     // (re-)start of the RAOP service, coalesced and serialized on m_raopWorker
     void RestartRaopService();
@@ -96,8 +105,11 @@ private:
     void Minimize();
     
     QString GetString(int id) const;
-    std::string GetAutoStartConfig() const;
     void PrepareShowWindow();
+
+    void UpdateTrayToolTip();
+    QString GetPlaybackInfo() const;
+    void ShowUpdateNotification(const QString& version, const QString& url);
 
 protected:
     // implemenation of IRaopEvents
@@ -159,6 +171,8 @@ signals:
     void ActivateWindow();
     void HideWindow();
     void Quit();
+    void UpdateCheckFinished(int status, QString version, QString url, bool manual);
+    void OpenUrl(QString url);
 
 private slots:
     void OnQuit();
@@ -179,6 +193,10 @@ private slots:
     void OnShowToastMessage();
     void OnActivateWindow();
     void OnHideWindow();
+    void OnSound();
+    void OnCheckForUpdates();
+    void OnUpdateCheckFinished(int status, QString version, QString url, bool manual);
+    void OnOpenUrl(QString url);
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
     void OnSettingTitleInfoView(int state);
@@ -197,6 +215,7 @@ private:
     QApplication* const                 m_app;
     const SharedPtr<IValueCollection>  	m_config;
     const std::string                   m_strConfigName;
+    const bool                          m_startInBackground;
     const SharedPtr<DnsSD>              m_dnsSD;
     const std::function<bool()>         m_saveConfig;
     KeyboardHook::Handle                m_handleKeyboardHook;
@@ -223,6 +242,7 @@ private:
     std::atomic_int                     m_ackShowEvent{ 0 };
     std::atomic_bool                    m_isHidden{ false };
     std::atomic_bool                    m_isPlaying{ false };
+    std::atomic_bool                    m_manualUpdateCheck{ false };
     std::list<std::future<void>>        m_listAsyncOperations;
     DnsHandlePtr                        m_dacpBrowser;
     std::shared_ptr<RaopServer>         m_raopServer;
@@ -290,6 +310,12 @@ private:
     // Tray
     QPointer<QSystemTrayIcon>           m_systemTray;
     TimePoint                           m_timepointTrayContextMenuClosed;
+    QString                             m_trayMessageUrl;       // opened by a click on the tray message (no WinToast)
+    QString                             m_connectedClient;      // GUI thread
+    QString                             m_connectionInfo;       // GUI thread
+
+    // Sound dialog (modeless)
+    QPointer<QDialog>                   m_soundDlg;
 
     // global instance handling
     QPointer<QSharedMemory>             m_instance;
@@ -298,6 +324,9 @@ private:
     // Multimedia State Receiver
     const std::shared_ptr<IMultimediaStateReceiver> m_multimediaStateReceiver;
     std::atomic_int64_t                 m_currentVolume{ 0 };
+
+    // release check (stopped first by Shutdown)
+    std::unique_ptr<UpdateChecker>      m_updateChecker;
 
     // the thread pools have to be the last members: their destructors join with
     // jobs, which access the members above

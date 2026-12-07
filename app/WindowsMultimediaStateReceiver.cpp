@@ -263,17 +263,33 @@ void MultimediaStateReceiver::Start() noexcept
 
                     bool prevIsEnabled = m_isEnabled;
                     bool prevIsPlaying = m_isPlaying;
+                    bool prevHasSession = m_hasSession;
                     wstring prevTrack;
                     wstring prevArtist;
+                    wstring prevAlbum;
                     vector<unsigned char> prevArt;
 
-                    smtc.IsPlayEnabled(m_isEnabled);
-                    smtc.IsPauseEnabled(m_isEnabled);
-                    smtc.IsPreviousEnabled(m_isEnabled);
-                    smtc.IsNextEnabled(m_isEnabled);
-                    smtc.PlaybackStatus(m_isPlaying ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
+                    // The media overlay shows us while a sender is connected (AirPlay 1 or 2), or while it
+                    // can be remote controlled. The buttons only work, if it can be remote controlled.
+                    const auto applyControlState = [&smtc](bool isEnabled, bool isPlaying, bool hasSession)
+                    {
+                        smtc.IsPlayEnabled(isEnabled && !isPlaying);
+                        smtc.IsPauseEnabled(isEnabled && isPlaying);
+                        smtc.IsPreviousEnabled(isEnabled);
+                        smtc.IsNextEnabled(isEnabled);
+                        smtc.PlaybackStatus(isPlaying ? MediaPlaybackStatus::Playing :
+                            (isEnabled || hasSession ? MediaPlaybackStatus::Paused : MediaPlaybackStatus::Stopped));
 
-                    smtc.IsEnabled(m_isEnabled);
+                        smtc.IsEnabled(isEnabled || hasSession);
+                    };
+                    applyControlState(m_isEnabled, m_isPlaying, m_hasSession);
+
+                    if (m_hasSession)
+                    {
+                        // show the track info of the running session
+                        m_hasNewTrackInfo = true;
+                        m_work = true;
+                    }
 
                     // now we're up and running
                     m_active = true;
@@ -308,7 +324,8 @@ void MultimediaStateReceiver::Start() noexcept
                         // capture state and unlock
                         const bool isEnabled = m_isEnabled;
                         const bool isPlaying = m_isPlaying;
-                        const bool hasNewTrackInfo = m_hasNewTrackInfo;
+                        const bool hasSession = m_hasSession;
+                        bool hasNewTrackInfo = m_hasNewTrackInfo;
 
                         if (hasNewTrackInfo)
                         {
@@ -317,30 +334,57 @@ void MultimediaStateReceiver::Start() noexcept
                         }
                         guard.unlock();
 
+                        const bool sessionChanged = hasSession != prevHasSession;
+
                         // handle state of multimedia controls
-                        if (lastPlayPauseButtonPress == 0 || (::time(nullptr)-lastPlayPauseButtonPress) >= 3)
+                        // (after a Play/Pause button press, the sender gets 3 seconds to follow)
+                        if (sessionChanged || lastPlayPauseButtonPress == 0 || (::time(nullptr)-lastPlayPauseButtonPress) >= 3)
                         {
                             lastPlayPauseButtonPress = 0;
 
-                            if (prevIsEnabled != isEnabled || prevIsPlaying != isPlaying)
+                            if (sessionChanged || prevIsEnabled != isEnabled || prevIsPlaying != isPlaying)
                             {
-                                spdlog::debug("SystemMediaTransportControls changes enabled to {} and playing to {}", isEnabled, isPlaying);
+                                spdlog::debug("SystemMediaTransportControls changes enabled to {}, playing to {} and session to {}",
+                                    isEnabled, isPlaying, hasSession);
 
-                                smtc.IsPlayEnabled(isEnabled && !isPlaying);
-                                smtc.IsPauseEnabled(isEnabled && isPlaying);
-                                smtc.IsPreviousEnabled(isEnabled);
-                                smtc.IsNextEnabled(isEnabled);
-                                smtc.PlaybackStatus(isPlaying ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
-
-                                smtc.IsEnabled(isEnabled);
+                                applyControlState(isEnabled, isPlaying, hasSession);
 
                                 prevIsEnabled = isEnabled;
                                 prevIsPlaying = isPlaying;
                             }
                         }
 
-                        // handle track info
-                        if (hasNewTrackInfo && m_provider)
+                        if (sessionChanged)
+                        {
+                            prevHasSession = hasSession;
+
+                            if (hasSession)
+                            {
+                                // the track info may have arrived before the session has been reported
+                                hasNewTrackInfo = true;
+                            }
+                            else
+                            {
+                                // the sender has gone: no stale track info in the media overlay
+                                try
+                                {
+                                    auto updater = smtc.DisplayUpdater();
+                                    updater.ClearAll();
+                                    updater.Update();
+                                }
+                                catch (const winrt::hresult_error& e)
+                                {
+                                    LogWinRtError("failed to clear smtc track info", e);
+                                }
+                                prevTrack.clear();
+                                prevArtist.clear();
+                                prevAlbum.clear();
+                                prevArt.clear();
+                            }
+                        }
+
+                        // handle track info (shown while a sender is connected)
+                        if (hasNewTrackInfo && hasSession && m_provider)
                         {
                             try
                             {
@@ -368,6 +412,13 @@ void MultimediaStateReceiver::Start() noexcept
                                     {
                                         musicProperties.Artist(winrt::hstring(artist));
                                         swap(artist, prevArtist);
+                                        commitUpdate = true;
+                                    }
+
+                                    if (album != prevAlbum)
+                                    {
+                                        musicProperties.AlbumTitle(winrt::hstring(album));
+                                        swap(album, prevAlbum);
                                         commitUpdate = true;
                                     }
 
@@ -573,4 +624,23 @@ void MultimediaStateReceiver::OnUpdateTrackInfo() noexcept
 void MultimediaStateReceiver::OnUpdateVolume(double) noexcept
 {
     // not implemented
+}
+
+void MultimediaStateReceiver::OnUpdateSessionState(bool hasSession) noexcept
+{
+    try
+    {
+        // (kept even if SMTC isn't running: it's picked up by the next Start())
+        const lock_guard<mutex> guard{ m_mtx };
+
+        if (hasSession != m_hasSession)
+        {
+            m_hasSession = hasSession;
+            m_work = true;
+            m_cv.notify_all();
+        }
+    }
+    catch (...)
+    {
+    }
 }

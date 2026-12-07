@@ -9,7 +9,7 @@
 ; Names shared with the application. Keep them identical to the app's code when renaming anything:
 ;   AppMutexName        named mutex the app creates at startup (used to detect a running instance)
 ;   AutostartValueName  value under HKCU\Software\Microsoft\Windows\CurrentVersion\Run that the app's
-;                       "start with Windows" option writes (MainDlg::GetAutoStartConfig)
+;                       "start with Windows" option writes (AppSettings::GetAutostartName in app/AppSettings.cpp)
 ;   AppUserModelID      AppUserModelID the app passes to WinToast
 ;   ToastShortcutName   per-user Start menu shortcut that WinToast creates at runtime (removed on uninstall)
 ;
@@ -134,7 +134,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 
 [Registry]
 ; the same value the app's "start with Windows" option writes, so the app shows the option as enabled
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AutostartValueName}"; ValueData: """{app}\{#AppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AutostartValueName}"; ValueData: """{app}\{#AppExeName}"" --background"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; Inbound rules for the exe (RTSP and HTTP over TCP; audio, control and timing over UDP) on private and

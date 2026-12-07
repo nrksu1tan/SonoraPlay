@@ -45,6 +45,8 @@ public:
     void OnUpdateMMState(bool isEnabled) noexcept override;
     void OnUpdateTrackInfo() noexcept override;
     void OnUpdateVolume(double v) noexcept override;
+    void OnUpdateSessionState(bool) noexcept override {}
+    bool IsActive() const noexcept override { return !m_stop; }
 
 private:
     void Start() noexcept;

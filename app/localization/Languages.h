@@ -27,4 +27,9 @@ namespace Localization
 	{
 		extern std::string GetString(int id);
 	}
+
+	namespace Russian
+	{
+		extern std::string GetString(int id);
+	}
 }

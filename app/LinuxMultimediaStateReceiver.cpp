@@ -462,7 +462,7 @@ void MediaPlayer2Player::OnUpdateTrackInfo(wstring&& track, wstring&& album, wst
         {
             // create new album art inside a temporary file
             GetTempPathA(sizeof(m_albumArtFile), m_albumArtFile);
-            strcat(m_albumArtFile, "ShairportQt_TempAlbumArt_XXXXXX");
+            strcat(m_albumArtFile, "SonoraPlay_TempAlbumArt_XXXXXX");
             int fd = mkstemp(m_albumArtFile);
 
             if (fd < 0 || write(fd, m_currentAlbumArt.data(), m_currentAlbumArt.size()) != m_currentAlbumArt.size())

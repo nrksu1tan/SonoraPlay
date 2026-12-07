@@ -8,6 +8,8 @@
 #include <functional>
 
 #include "MainDlg.h"
+#include "AppInfo.h"
+#include "AppSettings.h"
 #include "LayerCake.h"
 #include "dnssd.h"
 #include "libutils.h"
@@ -35,6 +37,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QFile>
+#include <QFileInfo>
 #include <QDateTime>
 #ifndef _WIN32
 #include <QSaveFile>
@@ -54,15 +57,34 @@ static SharedPtr<IValueCollection> LoadConfig();
 static bool SaveConfig(const SharedPtr<IValueCollection>& config, bool force = false) noexcept;
 static void InitializeConfig(const SharedPtr<IValueCollection>& config);
 
-static string g_strConfigFileName   = ".ShairportQt_Config.json"s;
+// -config=<name>: separate settings (and a separate AirPlay identity)
+static string g_strConfigName;
 
+// the settings of ShairportQt have been taken over in this session
+static bool g_legacyConfigTakenOver = false;
+
+//
+// command line:
+//   --background     no window, just the tray icon (used by the autostart entry)
+//   -config=<name>   separate settings (letters and digits)
+//   -log             write a log file
+//   -debug           debug log level
+//
 // commandline parameters for debugging (Visual Studio):
-// .../ShairportQt/.vs/launch.vs.json
+// .../.vs/launch.vs.json
 // https://stackoverflow.com/questions/30104520/adding-command-line-arguments-to-project
 //
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
+    // lets the installer (AppMutex) detect a running Sonora Play; the handles are closed by Windows at exit
+    // (the single instance handling itself is done by MainDlg)
+    (void)::CreateMutexW(nullptr, FALSE, AppInfo::AppMutexName);
+    (void)::CreateMutexW(nullptr, FALSE, AppInfo::AppMutexNameGlobal);
+#endif
+
     bool debugLogToFile = false;
+    bool startInBackground = false;
     string strConfigName;
     bool debugLogLevel =
 #ifndef NDEBUG
@@ -77,7 +99,12 @@ int main(int argc, char** argv)
         {
             if (argv[nArg])
             {
-                if (strstr(argv[nArg], "-log"))
+                if (strstr(argv[nArg], "-background"))
+                {
+                    // "--background" (or "-background")
+                    startInBackground = true;
+                }
+                else if (strstr(argv[nArg], "-log"))
                 {
                     debugLogToFile = true;
                 }
@@ -95,14 +122,7 @@ int main(int argc, char** argv)
                         }
                         ++configName;
                     }
-
-                    if (!strConfigName.empty())
-                    {
-                        const auto pos = g_strConfigFileName.rfind('.');
-                        assert(pos != string::npos);
-
-                        g_strConfigFileName.insert(pos, strConfigName);
-                    }
+                    g_strConfigName = strConfigName;
                 }
                 else if (strstr(argv[nArg], "-debug"))
                 {
@@ -127,12 +147,17 @@ int main(int argc, char** argv)
         // because QT has to get to know the "main thread"
         app = make_unique<QApplication>(argc, argv);
 
+        // (the display name is the title of message boxes, and is appended to the titles of the dialogs)
+        QApplication::setApplicationName(QString::fromUtf8(AppInfo::Name));
+        QApplication::setApplicationDisplayName(QString::fromUtf8(AppInfo::Name));
+        QApplication::setApplicationVersion(QString::fromUtf8(AppInfo::Version));
+
         // init logger thread-pool
         spdlog::init_thread_pool(4096, 1);
 
         // create the logger
         logger = make_shared<spdlog::async_logger>(
-            "ShairportQt"s,
+            "SonoraPlay"s,
             spdlog::sinks_init_list
             {
 #ifdef _WIN32
@@ -150,7 +175,7 @@ int main(int argc, char** argv)
         // make our logger the default-logger
         spdlog::set_default_logger(logger);
 
-        spdlog::info("Starting ...");
+        spdlog::info("Starting {} {} ...", AppInfo::Name, AppInfo::Version);
 
         // loading the config
         config = LoadConfig();
@@ -177,21 +202,31 @@ int main(int argc, char** argv)
         // killed process. Otherwise the receiver would show up as a new device after every boot.
         SaveConfig(config);
 
+        // the audio output and the sound processing start with the user's settings
+        AppSettings::ApplyOutputOptions(config);
+        AppSettings::ApplySoundSettings(config);
+
+#ifdef _WIN32
+        // the autostart entry of ShairportQt becomes ours (once), a stale entry of ours is repaired
+        AppSettings::MaintainAutostart(strConfigName, g_legacyConfigTakenOver);
+#endif
+
         // create MultimediaStateReceiver which integrates the MM-state into the System
         shared_ptr<IMultimediaStateReceiver> multimediaStateReceiver =
             make_shared<MultimediaStateReceiver>(VariantValue::Key("SystemIntegratedMultimediaControl").TryGet<bool>(config).value_or(true));
 
         // create GUI
         // (the dialog saves the settings whenever they change, on session end and on shutdown)
-        MainDlg mainDialog(app.get(), config, strConfigName, std::move(multimediaStateReceiver),
+        MainDlg mainDialog(app.get(), config, strConfigName, startInBackground, std::move(multimediaStateReceiver),
             [&config]() -> bool
             {
                 return SaveConfig(config);
             });
 
+        // shows the window, or just the tray icon (--background, "start minimized to tray")
         // QT best practices:
         // https://de.slideshare.net/slideshow/how-to-make-your-qt-app-look-native/2622616
-        mainDialog.show();
+        mainDialog.Start();
 
         // enter the main loop (which blocks)
         result = app->exec();
@@ -303,49 +338,159 @@ namespace
     }
 }
 
-static QString GetConfigPath()
-{
 #ifdef _WIN32
-    const auto getEnvironmentVariable = [](const wchar_t* name) -> wstring
+static wstring GetEnvironmentVariableString(const wchar_t* name)
+{
+    const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
+
+    if (size == 0)
     {
-        const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
+        return {};
+    }
+    wstring value(size, L'\0');
+    const DWORD length = ::GetEnvironmentVariableW(name, value.data(), size);
 
-        if (size == 0)
-        {
-            return {};
-        }
-        wstring value(size, L'\0');
-        const DWORD length = ::GetEnvironmentVariableW(name, value.data(), size);
-
-        if (length == 0 || length >= size)
-        {
-            return {};
-        }
-        value.resize(length);
-        return value;
-    };
-
-    // same location as ever (%HOMEDRIVE%%HOMEPATH%), but Unicode aware
-    wstring home = getEnvironmentVariable(L"HOMEDRIVE") + getEnvironmentVariable(L"HOMEPATH");
-    const DWORD attributes = home.empty() ? INVALID_FILE_ATTRIBUTES : ::GetFileAttributesW(home.c_str());
-
-    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+    if (length == 0 || length >= size)
     {
-        const auto userProfile = getEnvironmentVariable(L"USERPROFILE");
+        return {};
+    }
+    value.resize(length);
+    return value;
+}
+
+static bool IsDirectory(const wstring& path)
+{
+    const DWORD attributes = path.empty() ? INVALID_FILE_ATTRIBUTES : ::GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static void AppendDelimiter(wstring& path)
+{
+    if (!path.empty() && path.back() != L'\\' && path.back() != L'/')
+    {
+        path += L'\\';
+    }
+}
+#endif
+
+// the config of ShairportQt: ~/.ShairportQt_Config[<name>].json
+static QString GetLegacyConfigPath()
+{
+    const string fileName = ".ShairportQt_Config"s + g_strConfigName + ".json"s;
+
+#ifdef _WIN32
+    // %HOMEDRIVE%%HOMEPATH% (Unicode aware)
+    wstring home = GetEnvironmentVariableString(L"HOMEDRIVE") + GetEnvironmentVariableString(L"HOMEPATH");
+
+    if (!IsDirectory(home))
+    {
+        const auto userProfile = GetEnvironmentVariableString(L"USERPROFILE");
 
         if (!userProfile.empty())
         {
             home = userProfile;
         }
     }
-    if (!home.empty() && home.back() != L'\\' && home.back() != L'/')
-    {
-        home += L'\\';
-    }
-    return QString::fromStdWString(home) + QString::fromStdString(g_strConfigFileName);
+    AppendDelimiter(home);
+    return QString::fromStdWString(home) + QString::fromStdString(fileName);
 #else
-    return QString::fromStdString(GetHomeDirectoryA() + GetPathDelimiter() + g_strConfigFileName);
+    return QString::fromStdString(GetHomeDirectoryA() + GetPathDelimiter() + fileName);
 #endif
+}
+
+// the folder of the config (Windows: %APPDATA%\Sonora Play), empty if the legacy location is used
+static QString GetConfigDirectory()
+{
+#ifdef _WIN32
+    static const QString directory = []() -> QString
+    {
+        wstring appData = GetEnvironmentVariableString(L"APPDATA");
+
+        if (!IsDirectory(appData))
+        {
+            appData = GetEnvironmentVariableString(L"USERPROFILE");
+
+            if (appData.empty())
+            {
+                return {};
+            }
+            AppendDelimiter(appData);
+            appData += L"AppData\\Roaming";
+
+            if (!IsDirectory(appData))
+            {
+                return {};
+            }
+        }
+        AppendDelimiter(appData);
+        return QString::fromStdWString(appData + AppInfo::NameW);
+    }();
+    return directory;
+#else
+    return {};
+#endif
+}
+
+// Windows: %APPDATA%\Sonora Play\config[-<name>].json
+static QString GetConfigPath()
+{
+    const QString directory = GetConfigDirectory();
+
+    if (directory.isEmpty())
+    {
+        return GetLegacyConfigPath();
+    }
+    const string fileName = "config"s + (g_strConfigName.empty() ? ""s : "-"s + g_strConfigName) + ".json"s;
+    return directory + QStringLiteral("\\") + QString::fromStdString(fileName);
+}
+
+static bool CreateConfigDirectory()
+{
+    const QString directory = GetConfigDirectory();
+
+    if (directory.isEmpty())
+    {
+        return true;
+    }
+#ifdef _WIN32
+    const wstring path = directory.toStdWString();
+
+    if (::CreateDirectoryW(path.c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        return true;
+    }
+    spdlog::error("Failed (error: {}) to create the folder of the config: {}", ::GetLastError(), directory.toStdString());
+#endif
+    return false;
+}
+
+// First start of Sonora Play: take over the settings of ShairportQt (incl. "HWaddress" and "AirPlay2Key",
+// so that the iPhones keep seeing the same receiver). The old file is kept.
+static bool TakeOverLegacyConfig(const QString& configPath)
+{
+    const QString legacyPath = GetLegacyConfigPath();
+
+    if (configPath == legacyPath || QFile::exists(configPath) || !QFile::exists(legacyPath))
+    {
+        return false;
+    }
+    if (!CreateConfigDirectory() || !QFile::copy(legacyPath, configPath))
+    {
+        spdlog::error("Failed to take over the settings of {} from {}", AppInfo::LegacyName, legacyPath.toStdString());
+        return false;
+    }
+#ifdef _WIN32
+    // the legacy config is a hidden file
+    const wstring path = configPath.toStdWString();
+    const DWORD attributes = ::GetFileAttributesW(path.c_str());
+
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY)))
+    {
+        ::SetFileAttributesW(path.c_str(), attributes & ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY));
+    }
+#endif
+    spdlog::info("Took over the settings of {} from {}", AppInfo::LegacyName, legacyPath.toStdString());
+    return true;
 }
 
 #ifdef _WIN32
@@ -643,8 +788,11 @@ static bool WriteConfigFile(const QString& path, const QByteArray& data, bool re
     const wstring target = path.toStdWString();
     const wstring temp = target + L"." + to_wstring(::GetCurrentProcessId()) + L".tmp";
 
-    // the temporary file is "hidden", the renamed config inherits that
-    HANDLE file = ::CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+    // A dot file in the home folder (legacy location) is "hidden": the temporary file is created
+    // with the attributes the config should have, the renamed config inherits them.
+    const bool hidden = QFileInfo(path).fileName().startsWith(QLatin1Char('.'));
+    HANDLE file = ::CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+        hidden ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL, nullptr);
 
     if (file == INVALID_HANDLE_VALUE)
     {
@@ -714,6 +862,9 @@ static bool WriteConfig(const QByteArray& data, bool report)
 {
     const QString configPath = GetConfigPath();
 
+    // (e.g. the very first start: %APPDATA%\Sonora Play doesn't exist yet)
+    CreateConfigDirectory();
+
     if (WriteConfigFile(configPath, data, report))
     {
 #ifdef _WIN32
@@ -758,6 +909,10 @@ static bool WriteConfig(const QByteArray& data, bool report)
 static SharedPtr<IValueCollection> LoadConfig()
 {
     const QString configPath = GetConfigPath();
+
+    // first start of Sonora Play after ShairportQt?
+    g_legacyConfigTakenOver = TakeOverLegacyConfig(configPath);
+
     spdlog::debug("read config file: {}", configPath.toStdString());
 
     SharedPtr<IValueCollection> config;
@@ -953,53 +1108,42 @@ static void InitializeConfig(const SharedPtr<IValueCollection>& config)
         spdlog::info("created a new AirPlay identity");
     }
 
-    // create AP Name if not available yet
+    // create AP Name if not available yet (the name of an existing config is kept as it is)
     if (!VariantValue::Key("APname").Has(config) || VariantValue::Key("APname").Get<string>(config).empty())
     {
+        // The name of the PC, unless it's one generated by Windows ("DESKTOP-7H2K9QL"):
+        // the iPhone's list should rather show "Sonora Play" then.
         string apName = GetHostName();
+        const string lowerName = CopyToLower(apName);
 
+        if (lowerName.rfind("desktop-", 0) == 0 || lowerName.rfind("laptop-", 0) == 0 || lowerName.rfind("win-", 0) == 0)
+        {
+            apName.clear();
+        }
+#ifdef _WIN32
         if (!apName.empty())
         {
-#ifdef _WIN32
+            // Shairport4w (the predecessor of ShairportQt) may use the name of the PC already
             string legacyApName;
             GetValueFromRegistry(HKEY_CURRENT_USER, "ApName", legacyApName, "Software\\Shairport4w");
 
-            if (CopyToLower(legacyApName) == CopyToLower(apName))
+            if (CopyToLower(legacyApName) == lowerName)
             {
-                apName += "Qt"s;
+                apName.clear();
             }
+        }
 #endif
-            VariantValue::Key("APname").Set(config, apName);
-        }
-        else
-        {
-            VariantValue::Key("APname").Set(config, "ShairportQt"s);
-        }
+        VariantValue::Key("APname").Set(config, apName.empty() ? string(AppInfo::Name) : apName);
     }
 
-    // initialize fill buffer threshold [ms]
-    if (!VariantValue::Key("StartFill").Has(config) ||
-        (VariantValue::Key("StartFill").Get<int>(config) < MIN_FILL_MS ||
-            VariantValue::Key("StartFill").Get<int>(config) > MAX_FILL_MS
-            )
-        )
-    {
-        // 500 ms
-        VariantValue::Key("StartFill").Set(config, START_FILL_MS);
-    }
+    // buffering (latency preset) and audio output options
+    AppSettings::InitializePlaybackConfig(config);
 
-    // Low Level for RTP Queue
-    if (!VariantValue::Key("LowLevelRTP").Has(config) ||
-        VariantValue::Key("LowLevelRTP").Get<int>(config) < LOW_LEVEL_RTP_QUEUE)
+    // AirPlay 2 is on, unless the user has switched it off
+    // (it isn't offered while a password is set: AirPlay 2 doesn't support it yet)
+    if (!VariantValue::Key("EnableAirPlay2").TryGet<bool>(config).has_value())
     {
-        VariantValue::Key("LowLevelRTP").Set(config, LOW_LEVEL_RTP_QUEUE);
-    }
-
-    // Level offset for RTP Queue
-    if (!VariantValue::Key("LevelOffsetRTP").Has(config) ||
-        VariantValue::Key("LevelOffsetRTP").Get<int>(config) < MIN_RTP_LEVEL_OFFSET)
-    {
-        VariantValue::Key("LevelOffsetRTP").Set(config, MIN_RTP_LEVEL_OFFSET);
+        VariantValue::Key("EnableAirPlay2").Set(config, true);
     }
 
     // create volume value if necessary

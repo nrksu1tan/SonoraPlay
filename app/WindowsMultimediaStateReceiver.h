@@ -20,6 +20,7 @@ private:
     std::atomic_bool            m_active{ false };
     bool                        m_isPlaying{ false };
     bool                        m_isEnabled{ false };
+    bool                        m_hasSession{ false };      // kept while the SMTC thread isn't running
     bool                        m_hasNewTrackInfo{ false };
     std::condition_variable     m_cv;
     std::thread                 m_thread;
@@ -41,10 +42,11 @@ public:
     void OnUpdateMMState(bool isEnabled) noexcept override;
     void OnUpdateTrackInfo() noexcept override;
     void OnUpdateVolume(double v) noexcept override;
+    void OnUpdateSessionState(bool hasSession) noexcept override;
 
     // true, while the SystemMediaTransportControls are up and running
     // (in that case Windows routes the media keys to us via SMTC)
-    bool IsActive() const noexcept;
+    bool IsActive() const noexcept override;
 
 private:
     void Start() noexcept;

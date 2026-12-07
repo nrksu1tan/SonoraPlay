@@ -61,7 +61,7 @@ namespace Localization::Spanish
 			return "Minimizar"s;
 
 		case StringID::LABEL_AIRPORT_NAME:
-			return "Nombre Airport"s;
+			return "Nombre AirPlay"s;
 
 		case StringID::LABEL_AIRPORT_PASSWORD:
 			return "Contraseña"s;
@@ -94,7 +94,7 @@ namespace Localization::Spanish
 			return "Conectado a "s;
 
 		case StringID::DIALOG_CHANGE_NAME_PASSWORD:
-			return "Cambiar Nombre Airport y Contraseña"s;
+			return "Cambiar nombre AirPlay y contraseña"s;
 
 		case StringID::DIALOG_ABOUT:
 			return "Acerca de"s;
@@ -124,7 +124,7 @@ namespace Localization::Spanish
 			return "Dispositivo de Sonido"s;
 
 		case StringID::LABEL_ENABLE_AIRPLAY2:
-			return "AirPlay 2 (experimental)"s;
+			return "Activar AirPlay 2"s;
 
 		case StringID::LABEL_SHOW_CONNECTION_DETAILS:
 			return "Mostrar los detalles de la conexión (versión de AirPlay, códec...)"s;

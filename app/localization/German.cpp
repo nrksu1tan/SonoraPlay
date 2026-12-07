@@ -62,7 +62,7 @@ namespace Localization::German
 			return "Minimieren"s;
 
 		case StringID::LABEL_AIRPORT_NAME:
-			return "Airport Name"s;		
+			return "AirPlay-Name"s;		
 		
 		case StringID::LABEL_AIRPORT_PASSWORD:
 			return "Passwort"s;
@@ -95,7 +95,7 @@ namespace Localization::German
 			return "Verbunden mit "s;
 
 		case StringID::DIALOG_CHANGE_NAME_PASSWORD:
-			return "Airport Name und Passwort "s + CW2AEX(L"\xe4"s) + "ndern"s;
+			return "AirPlay-Name und Passwort "s + CW2AEX(L"\xe4"s) + "ndern"s;
 
 		case StringID::DIALOG_ABOUT:
 			return CW2AEX(L"\xdc"s) + "ber"s;
@@ -125,7 +125,7 @@ namespace Localization::German
 			return "Ausgabe Ger"s + CW2AEX(L"\xe4"s) + "t"s;
 
 		case StringID::LABEL_ENABLE_AIRPLAY2:
-			return "AirPlay 2 (experimentell)"s;
+			return "AirPlay 2 aktivieren"s;
 
 		case StringID::LABEL_SHOW_CONNECTION_DETAILS:
 			return "Verbindungsdetails anzeigen (AirPlay-Version, Codec...)"s;

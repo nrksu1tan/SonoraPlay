@@ -61,7 +61,7 @@ namespace Localization::Catalan
 			return "Minimitzar"s;
 
 		case StringID::LABEL_AIRPORT_NAME:
-			return "Nom Airport"s;
+			return "Nom AirPlay"s;
 
 		case StringID::LABEL_AIRPORT_PASSWORD:
 			return "Contrasenya"s;
@@ -94,7 +94,7 @@ namespace Localization::Catalan
 			return "Conectat a "s;
 
 		case StringID::DIALOG_CHANGE_NAME_PASSWORD:
-			return "Canvia el Nom Airport i Contrasenya"s;
+			return "Canvia el nom AirPlay i la contrasenya"s;
 
 		case StringID::DIALOG_ABOUT:
 			return "Sobre"s;
@@ -124,7 +124,7 @@ namespace Localization::Catalan
 			return "Dispositiu de So"s;
 
 		case StringID::LABEL_ENABLE_AIRPLAY2:
-			return "AirPlay 2 (experimental)"s;
+			return "Activa AirPlay 2"s;
 
 		case StringID::LABEL_SHOW_CONNECTION_DETAILS:
 			return "Mostra els detalls de la connexió (versió d'AirPlay, còdec...)"s;

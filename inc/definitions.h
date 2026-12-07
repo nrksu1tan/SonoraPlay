@@ -16,4 +16,4 @@
 #define LOW_LEVEL_RTP_QUEUE     64
 #define MIN_RTP_LEVEL_OFFSET    64
 
-#define	LOG_FILE_NAME			"ShairportQt.log"
+#define	LOG_FILE_NAME			"SonoraPlay.log"

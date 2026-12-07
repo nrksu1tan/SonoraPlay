@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15.0)
-project(ShairportQt VERSION 1.0.0.7 LANGUAGES CXX)
+project(SonoraPlay VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
@@ -10,6 +10,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if (MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+if (MSVC)
+    # sources (translations) are UTF-8
+    add_compile_options(/utf-8)
 endif()
 
 # locate packages
@@ -32,10 +36,17 @@ set(LIBRARY_SOURCES lib/dnssd.cpp lib/RaopServer.cpp lib/LayerCake.cpp lib/base6
         lib/audio/AlsaAudio.cpp lib/audio/AudioPlayer.cpp lib/SuspendInhibitor.cpp lib/Networking.cpp
         lib/DmapParser.cpp lib/KeyboardHook.cpp)
 
+# audio output: format conversion, resampler, options (the WASAPI player is lib/audio/AudioPlayer.cpp)
+list(APPEND LIBRARY_SOURCES lib/audio/AudioProcessing.cpp lib/audio/Resampler.cpp lib/audio/OutputOptions.cpp)
+
+# optional sound processing: equalizer, crossfeed, leveler
+list(APPEND LIBRARY_SOURCES lib/dsp/DspChain.cpp lib/dsp/Equalizer.cpp lib/dsp/Crossfeed.cpp
+        lib/dsp/Leveler.cpp lib/dsp/PeakLimiter.cpp)
+
 # AirPlay 2 sources
 set(AIRPLAY2_SOURCES lib/airplay2/Ap2Crypto.cpp lib/airplay2/Tlv8.cpp lib/airplay2/Plist.cpp
         lib/airplay2/Srp.cpp lib/airplay2/Pairing.cpp lib/airplay2/SecureChannel.cpp
-        lib/airplay2/PtpClock.cpp lib/airplay2/Ap2Decoder.cpp lib/airplay2/Ap2AudioSession.cpp
+        lib/airplay2/PtpClock.cpp lib/airplay2/Ap2Decoder.cpp lib/airplay2/Ap2Playback.cpp lib/airplay2/Ap2AudioSession.cpp
         lib/airplay2/AirPlay2Handler.cpp lib/airplay2/FairPlaySetup.cpp)
 list(APPEND LIBRARY_SOURCES ${AIRPLAY2_SOURCES})
 
@@ -101,7 +112,8 @@ set(LOCALIZATION_SOURCES    app/localization/LanguageManager.cpp
                             app/localization/Japanese.cpp
                             app/localization/German.cpp
                             app/localization/Spanish.cpp
-                            app/localization/Catalan.cpp)
+                            app/localization/Catalan.cpp
+                            app/localization/Russian.cpp)
 
 if (UNIX)
 
@@ -117,6 +129,9 @@ set(APP_SOURCES app/main.cpp
                 app/MainDlg.cpp
                 app/DacpService.cpp
                 app/TimeLabel.cpp
+                app/AppSettings.cpp
+                app/SoundDlg.cpp
+                app/UpdateChecker.cpp
                 ${SYSTEM_NATIVE_APP_SOURCES}
                 ${LOCALIZATION_SOURCES})
 
@@ -126,7 +141,7 @@ if (MSVC)
     set(APP_RESOURCE app/ShairportQT.rc ${APP_RESOURCE})
 endif()
 
-add_executable(ShairportQt ${APP_SOURCES} ${APP_RESOURCE})
+add_executable(SonoraPlay ${APP_SOURCES} ${APP_RESOURCE})
 
 if (MSVC)
     message(STATUS "Build-Type: ${CMAKE_BUILD_TYPE} in folder: ${CMAKE_CURRENT_SOURCE_DIR}")
@@ -134,40 +149,44 @@ if (MSVC)
         message(STATUS "We'll create a Windows-App")
         # this magic setting makes our app native to Windows (just for Release builds)
         # otherwise we'll create a "console" app
-        set_target_properties(ShairportQt PROPERTIES WIN32_EXECUTABLE ON)
+        set_target_properties(SonoraPlay PROPERTIES WIN32_EXECUTABLE ON)
     else()
         message(STATUS "We'll create a Console-App")
     endif()
     # C++/WinRT must use standard coroutines (C++20) to match the coroutine ABI of the Qt libraries
-    set_property(TARGET ShairportQt PROPERTY CXX_STANDARD 20)
+    set_property(TARGET SonoraPlay PROPERTY CXX_STANDARD 20)
     # dismiss several warnings
-    target_compile_definitions(ShairportQt PUBLIC _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS=1)
-    target_compile_options(ShairportQt PRIVATE -wd4996)
+    target_compile_definitions(SonoraPlay PUBLIC _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS=1)
+    target_compile_options(SonoraPlay PRIVATE -wd4996)
 else()
     # dismiss several warnings
-    target_compile_options(ShairportQt PRIVATE -Wno-deprecated-declarations -Wnarrowing)
-    set_target_properties(ShairportQt PROPERTIES AUTOMOC TRUE)
+    target_compile_options(SonoraPlay PRIVATE -Wno-deprecated-declarations -Wnarrowing)
+    set_target_properties(SonoraPlay PROPERTIES AUTOMOC TRUE)
 endif()
 
-target_link_libraries(ShairportQt PRIVATE ShairLib)
+target_link_libraries(SonoraPlay PRIVATE ShairLib)
+# the app's version (About dialog, update check, .rc version info)
+target_compile_definitions(SonoraPlay PRIVATE SONORA_VERSION="${PROJECT_VERSION}"
+    SONORA_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} SONORA_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    SONORA_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 if (UNIX)
-    target_link_libraries(ShairportQt PRIVATE asound)
+    target_link_libraries(SonoraPlay PRIVATE asound)
 endif()
-target_link_libraries(ShairportQt PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-target_link_libraries(ShairportQt PRIVATE spdlog::spdlog spdlog::spdlog_header_only)
-target_link_libraries(ShairportQt PRIVATE Sockpp::sockpp-static)
+target_link_libraries(SonoraPlay PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(SonoraPlay PRIVATE spdlog::spdlog spdlog::spdlog_header_only)
+target_link_libraries(SonoraPlay PRIVATE Sockpp::sockpp-static)
 if (UNIX)
-    target_link_libraries(ShairportQt PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::DBus)
+    target_link_libraries(SonoraPlay PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::DBus)
 else()
-    target_link_libraries(ShairportQt PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
-    target_link_libraries(ShairportQt PRIVATE unofficial::wintoast::wintoast)
-    target_link_libraries(ShairportQt PRIVATE windowsapp)
+    target_link_libraries(SonoraPlay PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+    target_link_libraries(SonoraPlay PRIVATE unofficial::wintoast::wintoast)
+    target_link_libraries(SonoraPlay PRIVATE windowsapp winhttp)
 endif()
 
-if (NOT(CMAKE_BUILD_TYPE MATCHES ".*MinSize.*") AND NOT(CMAKE_BUILD_TYPE MATCHES ".*RelWith.*"))
-    # Unit testing
+# Unit testing (BUILD_TESTING comes from CTest, ON by default; -DBUILD_TESTING=OFF skips the tests)
+include(CTest)
+if (BUILD_TESTING)
     find_package(GTest CONFIG REQUIRED)
-    include(CTest)
     enable_testing()
 
     set(TEST_SOURCES    test/main.cpp 
@@ -179,35 +198,38 @@ if (NOT(CMAKE_BUILD_TYPE MATCHES ".*MinSize.*") AND NOT(CMAKE_BUILD_TYPE MATCHES
                         test/ValueTest.cpp
                         test/AirPlay2Test.cpp
                         test/AlacDecoderTest.cpp
-                        test/NetworkHardeningTest.cpp)
+                        test/NetworkHardeningTest.cpp
+                        test/PcmToolsTest.cpp
+                        test/DspTest.cpp
+                        test/AudioOutputTest.cpp)
 
-    add_executable(ShairportQtTest ${TEST_SOURCES})
+    add_executable(SonoraPlayTest ${TEST_SOURCES})
 
     if (MSVC)
         # dismiss several warnings
-        target_compile_options(ShairportQtTest PRIVATE -wd4996)
+        target_compile_options(SonoraPlayTest PRIVATE -wd4996)
     else()
         # dismiss several warnings
-        target_compile_options(ShairportQtTest PRIVATE -Wno-deprecated-declarations)
+        target_compile_options(SonoraPlayTest PRIVATE -Wno-deprecated-declarations)
     endif()
-    target_link_libraries(ShairportQtTest PRIVATE GTest::gtest GTest::gtest_main GTest::gmock GTest::gmock_main)
-    target_link_libraries(ShairportQtTest PRIVATE ShairLib)
-    target_link_libraries(ShairportQtTest PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-    target_link_libraries(ShairportQtTest PRIVATE Sockpp::sockpp-static)
-    target_link_libraries(ShairportQtTest PRIVATE spdlog::spdlog spdlog::spdlog_header_only)
+    target_link_libraries(SonoraPlayTest PRIVATE GTest::gtest GTest::gtest_main GTest::gmock GTest::gmock_main)
+    target_link_libraries(SonoraPlayTest PRIVATE ShairLib)
+    target_link_libraries(SonoraPlayTest PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(SonoraPlayTest PRIVATE Sockpp::sockpp-static)
+    target_link_libraries(SonoraPlayTest PRIVATE spdlog::spdlog spdlog::spdlog_header_only)
     if (SHAIRPORT_FFMPEG_FOUND)
         # the ALAC tests encode their test streams with FFmpeg
-        target_compile_definitions(ShairportQtTest PRIVATE SHAIRPORT_HAS_FFMPEG=1)
+        target_compile_definitions(SonoraPlayTest PRIVATE SHAIRPORT_HAS_FFMPEG=1)
         if (UNIX)
-            target_link_libraries(ShairportQtTest PRIVATE PkgConfig::FFMPEG)
+            target_link_libraries(SonoraPlayTest PRIVATE PkgConfig::FFMPEG)
         else()
-            target_include_directories(ShairportQtTest PRIVATE ${FFMPEG_INCLUDE_DIRS})
+            target_include_directories(SonoraPlayTest PRIVATE ${FFMPEG_INCLUDE_DIRS})
         endif()
     endif()
 if (UNIX)
-    target_link_libraries(ShairportQtTest PRIVATE asound)
+    target_link_libraries(SonoraPlayTest PRIVATE asound)
 endif()
-    add_test(AllTests ShairportQtTest)
+    add_test(AllTests SonoraPlayTest)
 endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
@@ -215,5 +237,5 @@ set(CPACK_PROJECT_VERSION ${PROJECT_VERSION})
 include(CPack)
 
 if (QT_VERSION_MAJOR EQUAL 6)
-    qt_finalize_executable(ShairportQt)
+    qt_finalize_executable(SonoraPlay)
 endif()
