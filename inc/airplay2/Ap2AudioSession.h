@@ -232,6 +232,7 @@ namespace AirPlay2
         bool CheckOutput();
         void UpdateGain(bool force);
         OutputTiming MeasureOutput(int64_t nowNs) const;
+        std::optional<uint32_t> HeardPosition() const;
         void TrackOutputDelay(const OutputTiming& timing, int64_t nowNs);
         void TopUpSilence(const OutputTiming& timing);
         void WriteSilence(int64_t frames);
@@ -298,6 +299,7 @@ namespace AirPlay2
         bool                                m_decoderNeedsReset{ false };
         bool                                m_skipNextBlock{ false };
         std::optional<AudioFrame>           m_primer;       // the frame before the start (AAC decoder priming)
+        std::optional<uint32_t>             m_resumeRtp;    // after a pause: the first frame which hasn't been heard
         bool                                m_fadeIn{ false };
         bool                                m_concealing{ false };
         std::vector<float>                  m_lastBlock;    // end of the last audio written (concealment)

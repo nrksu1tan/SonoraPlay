@@ -80,6 +80,8 @@ namespace AirPlay2
         constexpr int64_t DefaultOutputLatencyNs = 40'000'000;
         // an anchor further ahead than this is wrong (clock problems): play without synchronization
         constexpr int64_t MaxAnchorLeadNs = 10'000'000'000LL;
+        // a resume continues from the pause position if the sender's anchor is at most this much before it
+        constexpr int64_t MaxResumeLeadNs = 5'000'000'000LL;
         // realtime: wait this long (queued audio) for the sender's timing before playing without it
         constexpr int64_t RealtimeSyncWaitNs = 2'000'000'000LL;
         // a timestamp jump without timing information from the sender: restart the playback
@@ -1161,6 +1163,22 @@ namespace AirPlay2
         return timing;
     }
 
+    optional<uint32_t> Ap2AudioSession::HeardPosition() const
+    {
+        // the frame being heard right now: the frames written but not yet heard are before the cursor
+        if (!m_pcm || !m_audioStarted)
+        {
+            return nullopt;
+        }
+        const int64_t now = LocalTimeNs();
+        const OutputTiming timing = MeasureOutput(now);
+        const int64_t nextHeardNs = m_outputDelay.HasEstimate() ?
+            FramesToNs(m_writtenFrames, m_pcmFormat.sampleRate) + m_outputDelay.ErrorNs() : timing.nextHeardNs;
+        const int64_t unheardFrames = max<int64_t>(NsToFrames(nextHeardNs - now, m_pcmFormat.sampleRate), 0);
+
+        return m_cursorRtp - static_cast<uint32_t>(unheardFrames);
+    }
+
     void Ap2AudioSession::TrackOutputDelay(const OutputTiming& timing, int64_t nowNs)
     {
         if (!timing.reading)
@@ -1375,21 +1393,42 @@ namespace AirPlay2
 
         // frames which won't be played: flushed, without audio, before the anchor (buffered)
         const bool skipBeforeAnchor = m_params.type == StreamType::Buffered && m_anchor.has_value() && m_anchor->fromSender;
+
+        // after a pause: the resume continues where the pause stopped, if the anchor is a little before it
+        if (m_resumeRtp.has_value())
+        {
+            const int32_t lead = skipBeforeAnchor ? RtpDiff(m_resumeRtp.value(), m_anchor->rtp) : 0;
+
+            if (lead <= 0 || lead > NsToFrames(MaxResumeLeadNs, rate))
+            {
+                // another position (or no timing to place it): the anchor decides
+                m_resumeRtp.reset();
+            }
+        }
+        // a frame which has been heard before the pause
+        const auto heard = [this](const AudioFrame& f)
+            {
+                return m_resumeRtp.has_value() && RtpDiff(f.timestamp + static_cast<uint32_t>(FormatOf(f).framesPerPacket), m_resumeRtp.value()) <= 0;
+            };
+        const auto past = [&](const AudioFrame& f)
+            {
+                return (skipBeforeAnchor && TsBefore(f.timestamp, m_anchor->rtp)) || heard(f);
+            };
         optional<AudioFrame> lastSkipped;
         size_t skipped = 0;
 
         while (!m_queue.empty())
         {
             const AudioFrame& f = m_queue.front();
-            const bool beforeAnchor = skipBeforeAnchor && TsBefore(f.timestamp, m_anchor->rtp);
+            const bool isPast = past(f);
 
-            if (!IsFlushed(f) && f.ssrc != 0 && !beforeAnchor)
+            if (!IsFlushed(f) && f.ssrc != 0 && !isPast)
             {
                 break;
             }
-            if (beforeAnchor && !IsFlushed(f) && m_queue.size() > 1 && !TsBefore(m_queue[1].timestamp, m_anchor->rtp))
+            if (isPast && !IsFlushed(f) && m_queue.size() > 1 && !past(m_queue[1]))
             {
-                // the last frame before the anchor: primes the decoder
+                // the last frame before the start: primes the decoder
                 lastSkipped = f;
             }
             PopQueueFront();
@@ -1397,7 +1436,8 @@ namespace AirPlay2
         }
         if (skipped > 0)
         {
-            spdlog::debug("AirPlay2: skipped {} frames before the anchor rtp {}", skipped, m_anchor.has_value() ? m_anchor->rtp : 0);
+            spdlog::debug("AirPlay2: skipped {} frames before the anchor rtp {}{}", skipped, m_anchor.has_value() ? m_anchor->rtp : 0,
+                m_resumeRtp.has_value() ? fmt::format(" and the pause position rtp {}", m_resumeRtp.value()) : ""s);
             m_condSpace.notify_all();
         }
         const auto idle = [this, &lock, &timing]()
@@ -1415,6 +1455,14 @@ namespace AirPlay2
             return;
         }
         const AudioFrame& front = m_queue.front();
+
+        // the first sample to play: within the front frame after a pause
+        uint32_t startRtp = front.timestamp;
+
+        if (m_resumeRtp.has_value() && RtpDiff(m_resumeRtp.value(), front.timestamp) > 0)
+        {
+            startRtp = m_resumeRtp.value();
+        }
 
         // the output rate follows the stream
         if (OutputFormatFor(FormatOf(front)) != m_pcmFormat)
@@ -1441,7 +1489,7 @@ namespace AirPlay2
                 return;
             }
         }
-        optional<int64_t> due = DueTime(front.timestamp);
+        optional<int64_t> due = DueTime(startRtp);
 
         // when the next sample written will be heard (filtered: a single measurement is off by up to half a period)
         const int64_t nextHeardNs = m_outputDelay.HasEstimate() ?
@@ -1458,7 +1506,7 @@ namespace AirPlay2
             spdlog::info("AirPlay2: {}: playing without synchronization", !m_anchor.has_value() ? "no timing from the sender" : "no PTP lock for the anchor's clock");
 
             Anchor anchor;
-            anchor.rtp = front.timestamp;
+            anchor.rtp = startRtp;
             anchor.localNs = nextHeardNs;
             anchor.fromSender = false;
             m_anchor = anchor;
@@ -1474,7 +1522,8 @@ namespace AirPlay2
         }
         // start in sync: the first sample is heard when it's due (or skip what's due already)
         m_audioStarted = true;
-        m_cursorRtp = front.timestamp;
+        m_cursorRtp = startRtp;
+        m_resumeRtp.reset();
 
         if (gapNs < 0)
         {
@@ -1496,7 +1545,7 @@ namespace AirPlay2
             queuedFrames += FormatOf(f).framesPerPacket;
         }
         spdlog::info("AirPlay2: playback starts at rtp {} ({}): due in {:.1f} ms, {} {:.1f} ms, output delay {:.1f} ms (latency {:.1f} ms{}), {:.1f} s of audio queued",
-            front.timestamp, m_anchor->fromSender ? (m_anchor->networkNs.has_value() ? "PTP timing" : "sender's timing") : "local timing",
+            startRtp, m_anchor->fromSender ? (m_anchor->networkNs.has_value() ? "PTP timing" : "sender's timing") : "local timing",
             Ms(due.value() - now), gapNs >= 0 ? "silence" : "skipping", Ms(llabs(gapNs)), Ms(nextHeardNs - now), Ms(timing.latencyNs),
             timing.latencyReported ? "" : ", assumed", static_cast<double>(queuedFrames) / rate);
 
@@ -1680,7 +1729,11 @@ namespace AirPlay2
                 {
                     if (m_audioStarted)
                     {
-                        // paused: stop at once
+                        // Paused: stop at once. The sender anchors the resume a little (about 0.6 s) before
+                        // the pause position, to give the receiver time to start, and expects the playback
+                        // to continue with the first frame that hasn't been heard: what's before it isn't
+                        // played again.
+                        m_resumeRtp = HeardPosition();
                         m_restartPending = true;
                         continue;
                     }
