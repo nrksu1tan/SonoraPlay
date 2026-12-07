@@ -3,7 +3,7 @@
 #include "stdint.h"
 #include <memory.h>
 
-namespace AlsaAudio
+namespace Audio
 {
     class WaveHeader
     {
@@ -62,4 +62,4 @@ namespace AlsaAudio
 
     // the canonical 44-byte header: the audio output reads exactly this from a pipe
     static_assert(sizeof(WaveHeader) == 44, "unexpected padding in WaveHeader");
-} // namespace AlsaAudio
+} // namespace Audio

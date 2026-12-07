@@ -5,16 +5,26 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name":"C/C++: g++ debug active file",
-            "type":"cppdbg",
+            "name": "SonoraPlay.exe (x64-Debug)",
+            "type": "cppvsdbg",
             "request": "launch",
-            "program": "${workspaceFolder}${pathSeparator}build${pathSeparator}ShairportQt",
+            "program": "${workspaceFolder}/out/build/x64-Debug/SonoraPlay.exe",
             "args": [],
-            "stopAtEntry": true,
+            "stopAtEntry": false,
             "cwd": "${workspaceFolder}",
             "environment": [],
-            "MIMode": "gdb",
-            "externalConsole": false
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "SonoraPlayTest.exe (x64-Debug)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/out/build/x64-Debug/SonoraPlayTest.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "console": "integratedTerminal"
         }
     ]
 }

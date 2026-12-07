@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
 extern "C"
 {
 #include <libavcodec/avcodec.h>
@@ -1288,7 +1288,7 @@ namespace
         const size_t            m_frameBytes;
     };
 
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
     void PutBE32(uint8_t* p, uint32_t value) noexcept
     {
         p[0] = static_cast<uint8_t>(value >> 24);
@@ -1512,7 +1512,7 @@ unique_ptr<AlacDecoder> AlacDecoder::Create(const vector<int>& fmtp, Backend bac
     {
         return nullptr;
     }
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
     if (backend != Backend::Legacy)
     {
         auto decoder = make_unique<FfmpegAlacDecoder>();

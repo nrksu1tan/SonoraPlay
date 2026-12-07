@@ -439,7 +439,7 @@ void HairTunes::RunQueue() noexcept
         streamPCM->SetMode(BlobStream::Mode::pipeOpen);
         streamPCM->SetGain(VolumeToGain(volumeDb));
 
-        AlsaAudio::WaveHeader hdrWav;
+        Audio::WaveHeader hdrWav;
 
         // prepare the audio paramaters
         hdrWav.init(m_samplingRate, SAMPLE_SIZE, NUM_CHANNELS);
@@ -623,7 +623,7 @@ void HairTunes::RunQueue() noexcept
                     ((sizeStreamPCM > minBufferFill) || m_stopThread))
                 {
                     // start playing after the sound buffer had been filled
-                    playAudio = AlsaAudio::Play(streamPCM, audioDevice);
+                    playAudio = Audio::Play(streamPCM, audioDevice);
                 }
             }
             catch(...)
@@ -809,7 +809,7 @@ void HairTunes::Flush(unsigned int seq /*= 0*/) noexcept
     if (m_streamPCM)
     {
         // pause, seek, next track: what is waiting for the sound card must not be heard anymore either
-        m_streamPCM->Discard(AlsaAudio::WaveHeader{}.mySize());
+        m_streamPCM->Discard(Audio::WaveHeader{}.mySize());
         m_outputDiscarded = true;
     }
     m_gapPending = false;

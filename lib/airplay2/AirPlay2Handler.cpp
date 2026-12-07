@@ -31,6 +31,7 @@ namespace AirPlay2
 
         constexpr uint32_t StatusAudioCableAttached = 1u << 2;
         constexpr uint32_t StatusReceiverSessionIsActive = 1u << 17;
+        // the model in the TXT records ("model", "am") and in /info: senders already know the receiver by it, so it stays
         constexpr const char* Model = "ShairportQt";
         constexpr const char* OsVersion = "15.0";
         constexpr const char* FirmwareVersion = "p20.78100.3";

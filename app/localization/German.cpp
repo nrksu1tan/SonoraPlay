@@ -21,15 +21,11 @@ namespace Localization::German
 			return "Abbrechen"s;
 
 		case StringID::BONJOUR_INSTALL:
-#ifdef _WIN32
 			return R"(<p>Installiere bitte Bonjour f&uuml;r Windows von hier:</p>
                       <p><a href="https://support.apple.com/kb/DL999">https://support.apple.com/kb/DL999</a></p>)"s;
-#else
-			return "Installiere bitte avahi-daemon und libavahi-compat-libdnssd-dev"s;
-#endif
 
 		case StringID::TROUBLE_SHOOT_RAOP_SERVICE:
-			return "Der AirPlay Service konnte nicht gestartet werden.\nAktiviere bitte deinen Bonjour/Avahi-Service."s;
+			return "Der AirPlay Service konnte nicht gestartet werden.\nAktiviere bitte deinen Bonjour-Service."s;
 
 		case StringID::RECONFIG_RAOP_SERVICE:
 			return "Der aktuelle Stream mu"s + CW2AEX(L"\xdf"s) + " f"s + CW2AEX(L"\xfc"s) + "r eine Rekonfiguration unterbrochen werden. Entschuldigung!"s;
@@ -173,11 +169,7 @@ namespace Localization::German
 			return "Lauter"s;
 
 		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
-#ifdef _WIN32
 			return "Systemintegrierte Mediensteuerung (SMTC)"s;
-#else
-			return "Systemintegrierte Mediensteuerung (MPRIS)"s;
-#endif
 
 		case StringID::LABEL_DNS_SD:
 			return "Dienstsuche"s;

@@ -31,13 +31,9 @@ std::vector<unsigned char> DecodeFromHex(const std::string& str);
 
 void EnableLogToFile(bool enable, const char* logFileName = nullptr);
 
-#ifdef _WIN32
-
 bool GetValueFromRegistry(void* hKey, const char* pValueName, std::string& strValue, const char* strKeyPath = nullptr);
 bool PutValueToRegistry(void* hKey, const char* pValueName, const char* pValue, const char* strKeyPath = nullptr);
 bool RemoveValueFromRegistry(void* hKey, const char* pValueName, const char* strKeyPath = nullptr);
-
-#endif
 
 template<typename T>
 std::string EncodeToHex(const T& buffer, bool bForceUppercase = false)

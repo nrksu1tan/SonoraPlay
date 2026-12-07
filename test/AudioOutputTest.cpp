@@ -721,7 +721,7 @@ TEST(AudioOutput, ReadsThePipeHeader)
 {
     for (const bool isFloat : { false, true })
     {
-        AlsaAudio::WaveHeader hdr;
+        Audio::WaveHeader hdr;
         hdr.init(44100, isFloat ? 32 : 16, 2, isFloat);
 
         MemoryReader reader{ Bytes(&hdr, hdr.mySize()) };
@@ -786,7 +786,7 @@ TEST(AudioOutput, ReadsExtensibleHeadersAndSkipsChunks)
 
 TEST(AudioOutput, RejectsUnsupportedStreams)
 {
-    AlsaAudio::WaveHeader hdr;
+    Audio::WaveHeader hdr;
 
     hdr.init(4000, 16, 2);   // too slow
     MemoryReader slow{ Bytes(&hdr, hdr.mySize()) };
@@ -811,31 +811,30 @@ TEST(AudioOutput, RejectsUnsupportedStreams)
 
 TEST(AudioOutput, OptionsAreClamped)
 {
-    const AlsaAudio::OutputOptions saved = AlsaAudio::GetOutputOptions();
+    const Audio::OutputOptions saved = Audio::GetOutputOptions();
 
-    AlsaAudio::OutputOptions o;
+    Audio::OutputOptions o;
     o.exclusive = true;
     o.bufferMs = 1;
-    AlsaAudio::SetOutputOptions(o);
-    EXPECT_TRUE(AlsaAudio::GetOutputOptions().exclusive);
-    EXPECT_EQ(3, AlsaAudio::GetOutputOptions().bufferMs);
+    Audio::SetOutputOptions(o);
+    EXPECT_TRUE(Audio::GetOutputOptions().exclusive);
+    EXPECT_EQ(3, Audio::GetOutputOptions().bufferMs);
 
     o.bufferMs = 100000;
-    AlsaAudio::SetOutputOptions(o);
-    EXPECT_EQ(500, AlsaAudio::GetOutputOptions().bufferMs);
+    Audio::SetOutputOptions(o);
+    EXPECT_EQ(500, Audio::GetOutputOptions().bufferMs);
 
-    AlsaAudio::SetOutputOptions(saved);
+    Audio::SetOutputOptions(saved);
 }
 
-#ifdef _WIN32
 TEST(AudioOutput, PlaysOnTheDefaultDevice)
 {
-    if (AlsaAudio::ListDevices().empty())
+    if (Audio::ListDevices().empty())
     {
         GTEST_SKIP() << "no audio output device";
     }
     // 200 ms of silence, 44.1 kHz (most devices resample it in shared mode)
-    AlsaAudio::WaveHeader hdr;
+    Audio::WaveHeader hdr;
     hdr.init(44100, 16, 2);
     const size_t pcmBytes = 44100 / 5 * 4;
     hdr.update(static_cast<uint32_t>(pcmBytes));
@@ -843,9 +842,8 @@ TEST(AudioOutput, PlaysOnTheDefaultDevice)
     vector<uint8_t> wav = Bytes(&hdr, hdr.mySize());
     wav.resize(wav.size() + pcmBytes, 0);
 
-    auto done = AlsaAudio::Play(wav.data(), wav.size(), "default");
+    auto done = Audio::Play(wav.data(), wav.size(), "default");
     ASSERT_TRUE(done.valid());
     ASSERT_EQ(future_status::ready, done.wait_for(chrono::seconds(10)));
     EXPECT_EQ(0, done.get());
 }
-#endif

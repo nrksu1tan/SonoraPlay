@@ -91,18 +91,12 @@ namespace AirPlay2
 
             if (!eventSocket->bind(sockpp::inet_address(319)) || !generalSocket->bind(sockpp::inet_address(320)))
             {
-                spdlog::warn("AirPlay2: can't bind PTP ports 319/320 - falling back to local timing (see doc/AirPlay2-OptionalFeatures.md)");
+                spdlog::warn("AirPlay2: can't bind PTP ports 319/320 - falling back to local timing (see docs/AirPlay2-OptionalFeatures.md)");
                 return;
             }
-#ifdef _WIN32
             const DWORD timeout = 500;
             eventSocket->set_option(SOL_SOCKET, SO_RCVTIMEO, static_cast<const void*>(&timeout), static_cast<socklen_t>(sizeof(timeout)));
             generalSocket->set_option(SOL_SOCKET, SO_RCVTIMEO, static_cast<const void*>(&timeout), static_cast<socklen_t>(sizeof(timeout)));
-#else
-            timeval tv{ 0, 500000 };
-            eventSocket->set_option(SOL_SOCKET, SO_RCVTIMEO, tv);
-            generalSocket->set_option(SOL_SOCKET, SO_RCVTIMEO, tv);
-#endif
             m_eventSocket = move(eventSocket);
             m_generalSocket = move(generalSocket);
             m_listening = true;

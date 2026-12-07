@@ -27,7 +27,7 @@ env:
   APP_NAME: SonoraPlay
   # Configure preset from CMakePresets.json. Its build directory is out/build/<preset>.
   PRESET: x64-Release
-  # Overrides the preset's RelWithDebInfo, because CMakeLists.txt only adds the tests to Debug and Release builds
+  # Overrides the preset's RelWithDebInfo: CI builds and publishes a plain Release exe
   BUILD_TYPE: Release
   # Release-only variant of x64-windows-static (a community triplet that ships with vcpkg). CI never builds
   # Debug, so this halves the dependency build. It's also the host triplet, so Qt is built once, not twice.

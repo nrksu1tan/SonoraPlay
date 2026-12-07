@@ -30,7 +30,7 @@ namespace AppSettings
         int startFillMs;        // "StartFill": audio buffered before the playback starts
         int lowLevelRtp;        // "LowLevelRTP": AirPlay 1 packets kept back to reorder / recover lost packets
         int levelOffsetRtp;     // "LevelOffsetRTP": AirPlay 1 packets decoded at once
-        int deviceBufferMs;     // AlsaAudio::OutputOptions::bufferMs
+        int deviceBufferMs;     // Audio::OutputOptions::bufferMs
     };
 
     // (Custom: the values of Balanced)
@@ -94,7 +94,6 @@ namespace AppSettings
     // the language picked by the user (config key "Language"), empty for "automatic"
     std::string GetLanguageOverride(const SharedPtr<IValueCollection>& config);
 
-#ifdef _WIN32
     //
     // autostart (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
     //
@@ -112,5 +111,4 @@ namespace AppSettings
     // Called once at startup: takes over the autostart entry of ShairportQt (if the settings have just been
     // taken over) and repairs our own entry, if it points to an exe which doesn't exist anymore.
     void MaintainAutostart(const std::string& configName, bool takeOverLegacyEntry) noexcept;
-#endif
 }

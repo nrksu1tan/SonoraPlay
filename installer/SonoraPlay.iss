@@ -48,11 +48,7 @@
   #define BuildDir         "..\out\build\x64-Release"
 #endif
 #ifndef IconFile
-  #if FileExists(AddBackslash(SourcePath) + "..\res\" + AppExeBase + ".ico")
-    #define IconFile       "..\res\" + AppExeBase + ".ico"
-  #else
-    #define IconFile       "..\res\ShairportQt.ico"
-  #endif
+  #define IconFile         "..\res\SonoraPlay.ico"
 #endif
 
 [Setup]

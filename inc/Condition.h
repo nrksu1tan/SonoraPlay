@@ -11,7 +11,7 @@
 #define INFINITE 0xFFFFFFFF
 #endif
 
-namespace ShairportQT
+namespace SonoraPlay
 {
     class Condition
         : public ICondition

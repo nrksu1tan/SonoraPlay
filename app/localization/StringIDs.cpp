@@ -22,7 +22,7 @@ int ShowMessageBox(const SharedPtr<IValueCollection>& config, int message, void*
 {
 	QMessageBox msgBox(static_cast<QWidget*>(parent));
 
-	msgBox.setWindowIcon(QIcon(":/ShairportQt.png"));
+	msgBox.setWindowIcon(QIcon(":/SonoraPlay.png"));
 	msgBox.setIcon(static_cast<QMessageBox::Icon>(type));
 
 	msgBox.setText(GetLanguageManager(config)->GetString(message).c_str());

@@ -18,11 +18,7 @@
 #include "localization/LanguageManager.h"
 #include "Trim.h"
 
-#ifdef Q_OS_WIN
 #include "WindowsMultimediaStateReceiver.h"
-#else
-#include "LinuxMultimediaStateReceiver.h"
-#endif
 
 #include <spdlog/sinks/msvc_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -39,15 +35,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
-#ifndef _WIN32
-#include <QSaveFile>
-#endif
 
-#ifdef _WIN32
 // DPAPI (CryptProtectData/CryptUnprotectData); windows.h is included "lean and mean" by LayerCake.h
 #include <wincrypt.h>
 #pragma comment(lib, "crypt32.lib")
-#endif
 
 using namespace std;
 using namespace string_literals;
@@ -76,12 +67,10 @@ static bool g_legacyConfigTakenOver = false;
 //
 int main(int argc, char** argv)
 {
-#ifdef _WIN32
     // lets the installer (AppMutex) detect a running Sonora Play; the handles are closed by Windows at exit
     // (the single instance handling itself is done by MainDlg)
     (void)::CreateMutexW(nullptr, FALSE, AppInfo::AppMutexName);
     (void)::CreateMutexW(nullptr, FALSE, AppInfo::AppMutexNameGlobal);
-#endif
 
     bool debugLogToFile = false;
     bool startInBackground = false;
@@ -160,9 +149,7 @@ int main(int argc, char** argv)
             "SonoraPlay"s,
             spdlog::sinks_init_list
             {
-#ifdef _WIN32
                 make_shared<spdlog::sinks::windebug_sink_mt>(),
-#endif
                 make_shared<spdlog::sinks::stdout_color_sink_mt>()
             },
             spdlog::thread_pool(), spdlog::async_overflow_policy::overrun_oldest);
@@ -206,10 +193,8 @@ int main(int argc, char** argv)
         AppSettings::ApplyOutputOptions(config);
         AppSettings::ApplySoundSettings(config);
 
-#ifdef _WIN32
         // the autostart entry of ShairportQt becomes ours (once), a stale entry of ours is repaired
         AppSettings::MaintainAutostart(strConfigName, g_legacyConfigTakenOver);
-#endif
 
         // create MultimediaStateReceiver which integrates the MM-state into the System
         shared_ptr<IMultimediaStateReceiver> multimediaStateReceiver =
@@ -264,7 +249,7 @@ int main(int argc, char** argv)
             {
                 if (strstr(e.what(), "dnssd"))
                 {
-                    // Bonjour/Avahi is probably lacking
+                    // Bonjour is probably lacking
                     ShowMessageBox(config, StringID::BONJOUR_INSTALL);
                 }
                 else
@@ -327,9 +312,7 @@ namespace
     QByteArray  g_savedConfig;      // state of the last successful save (or of the loaded config)
     QByteArray  g_failedConfig;     // state of the last failed save (to not flood the log)
     bool        g_saveDisabled      = false;
-#ifdef _WIN32
     bool        g_registryCleaned   = false;
-#endif
 
     // values which only exist at runtime
     bool IsRuntimeOnlyKey(const string& name) noexcept
@@ -338,7 +321,6 @@ namespace
     }
 }
 
-#ifdef _WIN32
 static wstring GetEnvironmentVariableString(const wchar_t* name)
 {
     const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
@@ -371,14 +353,12 @@ static void AppendDelimiter(wstring& path)
         path += L'\\';
     }
 }
-#endif
 
 // the config of ShairportQt: ~/.ShairportQt_Config[<name>].json
 static QString GetLegacyConfigPath()
 {
     const string fileName = ".ShairportQt_Config"s + g_strConfigName + ".json"s;
 
-#ifdef _WIN32
     // %HOMEDRIVE%%HOMEPATH% (Unicode aware)
     wstring home = GetEnvironmentVariableString(L"HOMEDRIVE") + GetEnvironmentVariableString(L"HOMEPATH");
 
@@ -393,15 +373,11 @@ static QString GetLegacyConfigPath()
     }
     AppendDelimiter(home);
     return QString::fromStdWString(home) + QString::fromStdString(fileName);
-#else
-    return QString::fromStdString(GetHomeDirectoryA() + GetPathDelimiter() + fileName);
-#endif
 }
 
 // the folder of the config (Windows: %APPDATA%\Sonora Play), empty if the legacy location is used
 static QString GetConfigDirectory()
 {
-#ifdef _WIN32
     static const QString directory = []() -> QString
     {
         wstring appData = GetEnvironmentVariableString(L"APPDATA");
@@ -426,9 +402,6 @@ static QString GetConfigDirectory()
         return QString::fromStdWString(appData + AppInfo::NameW);
     }();
     return directory;
-#else
-    return {};
-#endif
 }
 
 // Windows: %APPDATA%\Sonora Play\config[-<name>].json
@@ -452,7 +425,6 @@ static bool CreateConfigDirectory()
     {
         return true;
     }
-#ifdef _WIN32
     const wstring path = directory.toStdWString();
 
     if (::CreateDirectoryW(path.c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS)
@@ -460,7 +432,6 @@ static bool CreateConfigDirectory()
         return true;
     }
     spdlog::error("Failed (error: {}) to create the folder of the config: {}", ::GetLastError(), directory.toStdString());
-#endif
     return false;
 }
 
@@ -479,7 +450,6 @@ static bool TakeOverLegacyConfig(const QString& configPath)
         spdlog::error("Failed to take over the settings of {} from {}", AppInfo::LegacyName, legacyPath.toStdString());
         return false;
     }
-#ifdef _WIN32
     // the legacy config is a hidden file
     const wstring path = configPath.toStdWString();
     const DWORD attributes = ::GetFileAttributesW(path.c_str());
@@ -488,12 +458,9 @@ static bool TakeOverLegacyConfig(const QString& configPath)
     {
         ::SetFileAttributesW(path.c_str(), attributes & ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY));
     }
-#endif
     spdlog::info("Took over the settings of {} from {}", AppInfo::LegacyName, legacyPath.toStdString());
     return true;
 }
-
-#ifdef _WIN32
 
 static bool ProtectData(const vector<uint8_t>& plain, string& protectedBase64)
 {
@@ -537,8 +504,6 @@ static bool UnprotectData(const string& protectedBase64, vector<uint8_t>& plain)
     return true;
 }
 
-#endif // _WIN32
-
 static vector<uint8_t> GetSecretBytes(const SharedPtr<IValueCollection>& config, const SecretKey& secret)
 {
     const VariantValue::Key key(secret.name);
@@ -579,7 +544,6 @@ static void UnprotectSecrets(const SharedPtr<IValueCollection>& config, bool& ne
             protectedKey.Remove(config);
             bool decrypted = false;
 
-#ifdef _WIN32
             vector<uint8_t> plain;
 
             if (UnprotectData(protectedValue.value(), plain))
@@ -588,7 +552,6 @@ static void UnprotectSecrets(const SharedPtr<IValueCollection>& config, bool& ne
                 ::SecureZeroMemory(plain.data(), plain.size());
                 decrypted = true;
             }
-#endif
             if (!decrypted)
             {
                 // e.g. the config has been copied from another user account or machine
@@ -602,21 +565,18 @@ static void UnprotectSecrets(const SharedPtr<IValueCollection>& config, bool& ne
                 needsRewrite = true;
             }
         }
-#ifdef _WIN32
         else if (key.Has(config) && !GetSecretBytes(config, secret).empty())
         {
             // stored in plain text by a previous version -> rewrite it protected
             spdlog::info("Protecting \"{}\" in the config", secret.name);
             needsRewrite = true;
         }
-#endif
     }
 }
 
 // replaces the plain secrets of the snapshot by their protected values
 static void ProtectSecrets(const SharedPtr<IValueCollection>& snapshot)
 {
-#ifdef _WIN32
     for (const auto& secret : g_secretKeys)
     {
         const VariantValue::Key key(secret.name);
@@ -645,9 +605,6 @@ static void ProtectSecrets(const SharedPtr<IValueCollection>& snapshot)
         }
         ::SecureZeroMemory(plain.data(), plain.size());
     }
-#else
-    (void)snapshot;
-#endif
 }
 
 // copy of the persistent part of the config
@@ -784,7 +741,6 @@ static bool BackupConfigFile(const QString& path)
 
 static bool WriteConfigFile(const QString& path, const QByteArray& data, bool report)
 {
-#ifdef _WIN32
     const wstring target = path.toStdWString();
     const wstring temp = target + L"." + to_wstring(::GetCurrentProcessId()) + L".tmp";
 
@@ -843,19 +799,6 @@ static bool WriteConfigFile(const QString& path, const QByteArray& data, bool re
         }
     }
     return ok;
-#else
-    QSaveFile file(path);
-
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-    {
-        if (report)
-        {
-            spdlog::error("Failed to write config file {}: {}", path.toStdString(), file.errorString().toStdString());
-        }
-        return false;
-    }
-    return true;
-#endif
 }
 
 static bool WriteConfig(const QByteArray& data, bool report)
@@ -867,18 +810,15 @@ static bool WriteConfig(const QByteArray& data, bool report)
 
     if (WriteConfigFile(configPath, data, report))
     {
-#ifdef _WIN32
         if (!g_registryCleaned)
         {
             // remove the fallback copy (if any)
             RemoveValueFromRegistry(HKEY_CURRENT_USER, "config");
             g_registryCleaned = true;
         }
-#endif
         return true;
     }
 
-#ifdef _WIN32
     // fallback: store the config in the registry
     const vector<uint8_t> configData(data.constData(), data.constData() + data.size());
     const auto configDataHex = EncodeToHex(configData);
@@ -901,9 +841,6 @@ static bool WriteConfig(const QByteArray& data, bool report)
         spdlog::info("Succeeded to write config to registry");
     }
     return true;
-#else
-    return false;
-#endif
 }
 
 static SharedPtr<IValueCollection> LoadConfig()
@@ -948,7 +885,6 @@ static SharedPtr<IValueCollection> LoadConfig()
 
     case ReadResult::notFound:
     {
-#ifdef _WIN32
         string configDataHex;
 
         if (GetValueFromRegistry(HKEY_CURRENT_USER, "config", configDataHex))
@@ -967,7 +903,6 @@ static SharedPtr<IValueCollection> LoadConfig()
                 spdlog::info("Succeeded to load config from registry");
             }
         }
-#endif
         // (re-)create the config file
         needsRewrite = true;
     }
@@ -1047,7 +982,6 @@ static bool SaveConfig(const SharedPtr<IValueCollection>& config, bool force /*=
 
 static string GetHostName()
 {
-#ifdef _WIN32
     wchar_t hostname[MAX_COMPUTERNAME_LENGTH + 1] = { 0 };
     DWORD dwHostname = MAX_COMPUTERNAME_LENGTH + 1;
 
@@ -1055,15 +989,6 @@ static string GetHostName()
     {
         return CW2AEX(wstring{ hostname, wcsnlen(hostname, MAX_COMPUTERNAME_LENGTH + 1) });
     }
-#else
-    char hostname[64] = { 0 };
-    DWORD dwHostname = 64;
-
-    if (GetComputerNameA(hostname, &dwHostname) && hostname[0])
-    {
-        return string{ hostname, strnlen(hostname, sizeof(hostname)) };
-    }
-#endif
     return {};
 }
 
@@ -1120,7 +1045,6 @@ static void InitializeConfig(const SharedPtr<IValueCollection>& config)
         {
             apName.clear();
         }
-#ifdef _WIN32
         if (!apName.empty())
         {
             // Shairport4w (the predecessor of ShairportQt) may use the name of the PC already
@@ -1132,7 +1056,6 @@ static void InitializeConfig(const SharedPtr<IValueCollection>& config)
                 apName.clear();
             }
         }
-#endif
         VariantValue::Key("APname").Set(config, apName.empty() ? string(AppInfo::Name) : apName);
     }
 

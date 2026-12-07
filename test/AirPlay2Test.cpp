@@ -1041,7 +1041,7 @@ TEST(AirPlay2, ServiceInfoAndTxt)
 
 // Manual end-to-end helper: runs a real RaopServer with AirPlay 2 enabled on port 5000+
 // for AP2_SERVE_SECONDS seconds, so that external clients (e.g. a test script or an iPhone)
-// can connect. Run with: ShairportQtTest --gtest_also_run_disabled_tests --gtest_filter=*Serve*
+// can connect. Run with: SonoraPlayTest --gtest_also_run_disabled_tests --gtest_filter=*Serve*
 TEST(AirPlay2, DISABLED_ServeForManualTesting)
 {
     spdlog::set_level(spdlog::level::debug);

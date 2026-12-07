@@ -113,7 +113,5 @@ public:
 
  protected:
     const std::unique_ptr<Descriptor> m_descriptor;
-#ifdef _WIN32
     std::atomic_bool m_forceNative;
-#endif
 };

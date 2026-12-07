@@ -23,14 +23,10 @@ namespace Localization::Russian
 			return "Закрыть"s;
 
 		case StringID::BONJOUR_INSTALL:
-#ifdef _WIN32
 			return R"(<p>Установите Bonjour для Windows:</p>
                       <p><a href="https://support.apple.com/kb/DL999">https://support.apple.com/kb/DL999</a></p>)"s;
-#else
-			return "Установите avahi-daemon и libavahi-compat-libdnssd-dev"s;
-#endif
 		case StringID::TROUBLE_SHOOT_RAOP_SERVICE:
-			return "Не удалось запустить службу AirPlay.\nПроверьте, что служба Bonjour/Avahi включена."s;
+			return "Не удалось запустить службу AirPlay.\nПроверьте, что служба Bonjour включена."s;
 
 		case StringID::RECONFIG_RAOP_SERVICE:
 			return "Текущее воспроизведение прервётся, чтобы применить новые настройки."s;
@@ -138,11 +134,7 @@ namespace Localization::Russian
 			return "Отключить управление воспроизведением"s;
 
 		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
-#ifdef _WIN32
 			return "Показывать в медиапанели Windows (SMTC)"s;
-#else
-			return "Системное управление мультимедиа (MPRIS)"s;
-#endif
 		case StringID::LABEL_DEFAULT_DEVICE:
 			return "Устройство Windows по умолчанию"s;
 

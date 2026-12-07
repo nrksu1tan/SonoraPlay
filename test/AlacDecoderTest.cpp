@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
 extern "C"
 {
 #include <libavcodec/avcodec.h>
@@ -69,7 +69,7 @@ class AlacDecoderBackend : public ::testing::TestWithParam<AlacDecoder::Backend>
 public:
     static void SetUpTestSuite()
     {
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
         // the broken frames below would print thousands of FFmpeg errors
         av_log_set_level(AV_LOG_QUIET);
 #endif
@@ -127,7 +127,7 @@ TEST_P(AlacDecoderBackend, SurvivesGarbage)
     }
 }
 
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
 namespace
 {
     struct EncodedStream

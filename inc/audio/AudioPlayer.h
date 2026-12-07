@@ -1,6 +1,6 @@
 /////////////////////////////////////////////////////////////////////////////////
 // AudioPlayer: Windows audio output (WASAPI), one per playback stream.
-// Used by AlsaAudio::Play() (audio/PlaySound.h).
+// Used by Audio::Play() (audio/PlaySound.h).
 
 #pragma once
 
@@ -14,7 +14,7 @@ class AudioPlayer
 {
 public:
 	// stream: starts with a WAV header; a BlobStream pipe also provides gain, discards and the latency report
-	AudioPlayer(IStream* stream, std::string device, AlsaAudio::OutputOptions options);
+	AudioPlayer(IStream* stream, std::string device, Audio::OutputOptions options);
 	~AudioPlayer();
 
 	AudioPlayer(const AudioPlayer&) = delete;

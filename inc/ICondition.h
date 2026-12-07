@@ -1,6 +1,6 @@
 #pragma once
 
-namespace ShairportQT
+namespace SonoraPlay
 {
     class ICondition
     {

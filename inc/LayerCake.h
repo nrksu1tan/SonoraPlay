@@ -24,8 +24,6 @@
 #include <optional>
 #include <cmath>
 
-#ifdef _WIN32
-
 #define WIN32_LEAN_AND_MEAN 1
 
 #include <windows.h>
@@ -34,8 +32,6 @@
 
 typedef VARIANT* PVARIANT;
 typedef const VARIANT* PCVARIANT;
-
-#endif
 
 #ifndef CONST
 #define CONST               const
@@ -97,64 +93,12 @@ inline uint16_t SWAP16(const uint16_t v)
         (((v) & 0xFF00) >> 0x08);
 }
 
-#ifndef _WIN32
-
-inline std::wstring CA2WEX(const std::string& input, unsigned int cp = CP_UTF8)
-{
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
-    return converter.from_bytes(input);
-}
-
-inline std::string CW2AEX(const std::wstring& input, unsigned int cp = CP_UTF8)
-{
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
-    return converter.to_bytes(input);
-}
-
-inline uint32_t GetLastError() noexcept
-{
-    return static_cast<uint32_t>(errno);
-}
-
-inline uint32_t GetEnvironmentVariableA(const char* lpName, char* lpBuffer, uint32_t nSize)
-{
-    uint32_t result = 0;
-    char* env = getenv(lpName);
-
-    if (env)
-    {
-        result = static_cast<uint32_t>(strlen(env));
-
-        if (result && lpBuffer && nSize >= result)
-        {
-            memcpy(lpBuffer, env, result);
-        }
-    }
-    return result;
-}
-
-bool GetComputerNameA(char* lpBuffer, uint32_t* nSize);
-bool GetComputerNameW(wchar_t* lpBuffer, uint32_t* nSizeChars);
-
-bool DeleteFileA(const char* lpFileName);
-bool MoveFileA(const char* lpExistingFileName, const char* lpNewFileName);
-
-int GetTempPathA(int size, char* buf);
-
-#else
-
 std::wstring CA2WEX(const std::string& input, unsigned int cp = CP_UTF8);
 std::string CW2AEX(const std::wstring& input, unsigned int cp = CP_UTF8);
 
-#endif
-
 inline char GetPathDelimiter()
 {
-#ifdef _WIN32
     return '\\';
-#else
-    return '/';
-#endif
 }
 
 inline char GetPathSeparator()
@@ -175,929 +119,6 @@ inline T AppendPathDelimiter(const T& path)
     }
     return path;
 }
-
-#ifndef _WIN32
-
-#define STDMETHODCALLTYPE 
-
-typedef struct _GUID {
-    uint32_t  Data1;
-    uint16_t Data2;
-    uint16_t Data3;
-    unsigned char  Data4[8];
-} GUID;
-
-typedef char                CHAR;
-typedef void*               PVOID;
-typedef void*               HANDLE;
-typedef const void*         PCVOID;
-typedef uint32_t            DWORD;
-typedef int                 BOOL;
-typedef uint8_t             BYTE;
-typedef float               FLOAT;
-typedef FLOAT*              PFLOAT;
-typedef BOOL*               PBOOL;
-typedef BOOL*               LPBOOL;
-typedef BYTE*               PBYTE;
-typedef BYTE*               LPBYTE;
-typedef int*                PINT;
-typedef int*                LPINT;
-typedef int16_t             WORD;
-typedef WORD*               PWORD;
-typedef WORD*               LPWORD;
-typedef int32_t*            LPLONG;
-typedef DWORD*              PDWORD;
-typedef DWORD*              LPDWORD;
-typedef void*               LPVOID;
-typedef CONST void *        LPCVOID;
-typedef uint32_t            ULONG;
-typedef int32_t             LONG;
-typedef int16_t             SHORT;
-typedef uint16_t            USHORT;
-typedef LONG                SCODE;
-typedef int64_t             LONGLONG;
-typedef uint64_t            ULONGLONG;
-typedef double              DOUBLE;
-typedef int16_t             VARIANT_BOOL;
-typedef double              DATE;
-typedef wchar_t*            BSTR;
-typedef char                CCHAR;
-typedef DWORD               LCID;
-typedef PDWORD              PLCID;
-typedef WORD                LANGID;
-typedef LONG                HRESULT;
-typedef GUID                IID;
-typedef wchar_t             WCHAR;
-typedef WCHAR               OLECHAR;
-typedef OLECHAR*            LPOLESTR;
-typedef const OLECHAR*      LPCOLESTR;
-typedef OLECHAR*            POLESTR;
-typedef const OLECHAR*      PCOLESTR; 
-typedef LONG                DISPID;
-typedef DISPID              MEMBERID;
-typedef DWORD               HREFTYPE;
-typedef const wchar_t*      PCWSTR;
-typedef const char*         PCSTR;
-typedef wchar_t*            PWSTR;
-typedef char*               PSTR; 
-typedef HANDLE              HGLOBAL;
-
-#ifndef MAXDWORD
-#define MAXDWORD            0xFFFFFFFF
-#endif
-
-#define VARIANT_TRUE        ((VARIANT_BOOL)-1)
-#define VARIANT_FALSE       ((VARIANT_BOOL)0)
-
-#define S_OK                ((HRESULT)0L)
-#define S_FALSE             ((HRESULT)1L)
-
-#define SEVERITY_SUCCESS    0
-#define SEVERITY_ERROR      1
-
-#define VARIANT_NOVALUEPROP      0x01
-#define VARIANT_ALPHABOOL        0x02 // For VT_BOOL to VT_BSTR conversions,
-// convert to "True"/"False" instead of
-// "-1"/"0"
-#define VARIANT_NOUSEROVERRIDE   0x04 // For conversions to/from VT_BSTR,
-                      // passes LOCALE_NOUSEROVERRIDE
-                      // to core coercion routines
-#define VARIANT_CALENDAR_HIJRI   0x08
-#define VARIANT_LOCALBOOL        0x10 // For VT_BOOL to VT_BSTR and back,
-                                      // convert to local language rather than
-                                      // English
-#define VARIANT_CALENDAR_THAI		0x20  // SOUTHASIA calendar support
-#define VARIANT_CALENDAR_GREGORIAN	0x40  // SOUTHASIA calendar support
-#define VARIANT_USE_NLS             0x80  // NLS function call support
-
-// Compare results.  These are returned as a SUCCESS HResult.  Subtracting
-// one gives the usual values of -1 for Less Than, 0 for Equal To, +1 for
-// Greater Than.
-//
-#define VARCMP_LT   0
-#define VARCMP_EQ   1
-#define VARCMP_GT   2
-#define VARCMP_NULL 3
-
-#define LOCALE_USER_DEFAULT         0x00
-
-//
-// Generic test for success on any status value (non-negative numbers
-// indicate success).
-//
-
-#define SUCCEEDED(hr) (((HRESULT)(hr)) >= 0)
-
-//
-// and the inverse
-//
-
-#define FAILED(hr) (((HRESULT)(hr)) < 0)
-
-
-//
-// Generic test for error on any status value.
-//
-
-#define IS_ERROR(Status) (((uint32_t)(Status)) >> 31 == SEVERITY_ERROR)
-
-//
-// Return the code
-//
-
-#define HRESULT_CODE(hr)    ((hr) & 0xFFFF)
-#define SCODE_CODE(sc)      ((sc) & 0xFFFF)
-
-//
-//  Return the facility
-//
-
-#define HRESULT_FACILITY(hr)  (((hr) >> 16) & 0x1fff)
-#define SCODE_FACILITY(sc)    (((sc) >> 16) & 0x1fff)
-
-//
-//  Return the severity
-//
-
-#define HRESULT_SEVERITY(hr)  (((hr) >> 31) & 0x1)
-#define SCODE_SEVERITY(sc)    (((sc) >> 31) & 0x1)
-
-//
-// Create an HRESULT value from component pieces
-//
-
-#define MAKE_HRESULT(sev,fac,code) \
-    ((HRESULT) (((uint32_t)(sev)<<31) | ((uint32_t)(fac)<<16) | ((uint32_t)(code))) )
-#define MAKE_SCODE(sev,fac,code) \
-    ((SCODE) (((uint32_t)(sev)<<31) | ((uint32_t)(fac)<<16) | ((uint32_t)(code))) )
-
-
-//
-// Map a WIN32 error value into a HRESULT
-// Note: This assumes that WIN32 errors fall in the range -32k to 32k.
-//
-// Define bits here so macros are guaranteed to work
-
-#define FACILITY_NT_BIT                 0x10000000
-#define FACILITY_WIN32                  7
-
-//
-// HRESULT_FROM_WIN32(x) used to be a macro, however we now run it as an inline function
-// to prevent double evaluation of 'x'. If you still need the macro, you can use __HRESULT_FROM_WIN32(x)
-//
-#define __HRESULT_FROM_WIN32(x) ((HRESULT)(x) <= 0 ? ((HRESULT)(x)) : ((HRESULT) (((x) & 0x0000FFFF) | (FACILITY_WIN32 << 16) | 0x80000000)))
-#define _HRESULT_TYPEDEF_(_sc) ((HRESULT)_sc)
-
-#define E_NOTIMPL                       _HRESULT_TYPEDEF_(0x80004001L)
-#define E_OUTOFMEMORY                   _HRESULT_TYPEDEF_(0x8007000EL)
-#define E_INVALIDARG                    _HRESULT_TYPEDEF_(0x80070057L)
-#define E_NOINTERFACE                   _HRESULT_TYPEDEF_(0x80004002L)
-#define E_FAIL                          _HRESULT_TYPEDEF_(0x80004005L)
-#define STG_E_INVALIDPOINTER            _HRESULT_TYPEDEF_(0x80030009L)
-#define STG_E_NOMOREFILES               _HRESULT_TYPEDEF_(0x80030012L)
-#define STG_E_SEEKERROR                 _HRESULT_TYPEDEF_(0x80030019L)
-#define STG_E_WRITEFAULT                _HRESULT_TYPEDEF_(0x8003001DL)
-#define STG_E_READFAULT                 _HRESULT_TYPEDEF_(0x8003001EL)
-#define STG_E_SHAREVIOLATION            _HRESULT_TYPEDEF_(0x80030020L)
-#define ERROR_SUCCESS                   0L
-#define ERROR_FILE_NOT_FOUND            2L
-#define ERROR_PATH_NOT_FOUND            6L
-#define ERROR_INVALID_HANDLE            9L
-#define ERROR_NOT_ENOUGH_MEMORY         12L
-#define ERROR_ACCESS_DENIED             13L
-#define ERROR_FILE_EXISTS               17L
-#define ERROR_NO_SUCH_DEVICE            19L
-#define ERROR_INVALID_PARAMETER         22L
-#define ERROR_HANDLE_DISK_FULL          28L
-#define ERROR_HANDLE_EOF                29L
-#define ERROR_NOT_SUPPORTED             50L
-#define ERROR_IO_INCOMPLETE             996L
-#define ERROR_EXCEPTION_IN_SERVICE      1064L
-
-#define REFIID                          const IID &
-#define REFGUID                         const GUID &
-
-typedef uint16_t                  VARTYPE;
-
-#define MAXLONGLONG                     (0x7fffffffffffffff)
-#define MAXLONG                         (0x7fffffff)
-
-#ifndef NULL
-#define NULL                            ((void *)0)
-#endif
-
-#ifndef FALSE
-#define FALSE                           0
-#endif
-
-#ifndef TRUE
-#define TRUE                            1
-#endif
-
-typedef union tagCY {
-    struct {
-        ULONG   Lo;
-        LONG    Hi;
-    } DUMMYSTRUCTNAME;
-    LONGLONG int64;
-} CY;
-
-typedef union _LARGE_INTEGER {
-    struct {
-        DWORD LowPart;
-        LONG HighPart;
-    } u;
-    LONGLONG QuadPart;
-} LARGE_INTEGER;
-
-typedef LARGE_INTEGER* PLARGE_INTEGER;
-
-typedef union _ULARGE_INTEGER {
-    struct {
-        DWORD LowPart;
-        DWORD HighPart;
-    } u;
-    ULONGLONG QuadPart;
-} ULARGE_INTEGER;
-
-typedef ULARGE_INTEGER* PULARGE_INTEGER;
-
-typedef struct _FILETIME {
-    DWORD dwLowDateTime;
-    DWORD dwHighDateTime;
-} FILETIME, * PFILETIME, * LPFILETIME;
-
-typedef GUID IID;
-
-extern const IID GUID_NULL;
-
-inline int InlineIsEqualGUID(REFGUID rguid1, REFGUID rguid2)
-{
-    return (
-        ((uint32_t*)&rguid1)[0] == ((uint32_t*)&rguid2)[0] &&
-        ((uint32_t*)&rguid1)[1] == ((uint32_t*)&rguid2)[1] &&
-        ((uint32_t*)&rguid1)[2] == ((uint32_t*)&rguid2)[2] &&
-        ((uint32_t*)&rguid1)[3] == ((uint32_t*)&rguid2)[3]);
-}
-
-inline int IsEqualGUID(REFGUID rguid1, REFGUID rguid2)
-{
-    return !memcmp(&rguid1, &rguid2, sizeof(GUID));
-}
-
-typedef IID* LPIID;
-#define IID_NULL            GUID_NULL
-#define IsEqualIID(riid1, riid2) IsEqualGUID(riid1, riid2)
-typedef GUID CLSID;
-typedef CLSID* LPCLSID;
-#define CLSID_NULL          GUID_NULL
-#define IsEqualCLSID(rclsid1, rclsid2) IsEqualGUID(rclsid1, rclsid2)
-
-/*
- * VARENUM usage key,
- *
- * * [V] - may appear in a VARIANT
- * * [T] - may appear in a TYPEDESC
- * * [P] - may appear in an OLE property set
- * * [S] - may appear in a Safe Array
- *
- *
- *  VT_EMPTY            [V]   [P]     nothing
- *  VT_NULL             [V]   [P]     SQL style Null
- *  VT_I2               [V][T][P][S]  2 byte signed int
- *  VT_I4               [V][T][P][S]  4 byte signed int
- *  VT_R4               [V][T][P][S]  4 byte real
- *  VT_R8               [V][T][P][S]  8 byte real
- *  VT_CY               [V][T][P][S]  currency
- *  VT_DATE             [V][T][P][S]  date
- *  VT_BSTR             [V][T][P][S]  OLE Automation string
- *  VT_DISPATCH         [V][T]   [S]  IDispatch *
- *  VT_ERROR            [V][T][P][S]  SCODE
- *  VT_BOOL             [V][T][P][S]  True=-1, False=0
- *  VT_VARIANT          [V][T][P][S]  VARIANT *
- *  VT_UNKNOWN          [V][T]   [S]  IUnknown *
- *  VT_DECIMAL          [V][T]   [S]  16 byte fixed point
- *  VT_RECORD           [V]   [P][S]  user defined type
- *  VT_I1               [V][T][P][s]  signed char
- *  VT_UI1              [V][T][P][S]  unsigned char
- *  VT_UI2              [V][T][P][S]  uint16_t
- *  VT_UI4              [V][T][P][S]  ULONG
- *  VT_I8                  [T][P]     signed 64-bit int
- *  VT_UI8                 [T][P]     unsigned 64-bit int
- *  VT_INT              [V][T][P][S]  signed machine int
- *  VT_UINT             [V][T]   [S]  unsigned machine int
- *  VT_INT_PTR             [T]        signed machine register size width
- *  VT_UINT_PTR            [T]        unsigned machine register size width
- *  VT_VOID                [T]        C style void
- *  VT_HRESULT             [T]        Standard return type
- *  VT_PTR                 [T]        pointer type
- *  VT_SAFEARRAY           [T]        (use VT_ARRAY in VARIANT)
- *  VT_CARRAY              [T]        C style array
- *  VT_USERDEFINED         [T]        user defined type
- *  VT_LPSTR               [T][P]     null terminated string
- *  VT_LPWSTR              [T][P]     wide null terminated string
- *  VT_FILETIME               [P]     FILETIME
- *  VT_BLOB                   [P]     Length prefixed bytes
- *  VT_STREAM                 [P]     Name of the stream follows
- *  VT_STORAGE                [P]     Name of the storage follows
- *  VT_STREAMED_OBJECT        [P]     Stream contains an object
- *  VT_STORED_OBJECT          [P]     Storage contains an object
- *  VT_VERSIONED_STREAM       [P]     Stream with a GUID version
- *  VT_BLOB_OBJECT            [P]     Blob contains an object
- *  VT_CF                     [P]     Clipboard format
- *  VT_CLSID                  [P]     A Class ID
- *  VT_VECTOR                 [P]     simple counted array
- *  VT_ARRAY            [V]           SAFEARRAY*
- *  VT_BYREF            [V]           void* for local use
- *  VT_BSTR_BLOB                      Reserved for system use
- */
-
-enum VARENUM
-{
-    VT_EMPTY = 0,
-    VT_NULL = 1,
-    VT_I2 = 2,
-    VT_I4 = 3,
-    VT_R4 = 4,
-    VT_R8 = 5,
-    VT_DATE = 7,
-    VT_BSTR = 8,
-    VT_DISPATCH = 9,
-    VT_BOOL = 11,
-    VT_UNKNOWN = 13,
-    VT_I1 = 16,
-    VT_UI1 = 17,
-    VT_UI2 = 18,
-    VT_UI4 = 19,
-    VT_I8 = 20,
-    VT_UI8 = 21,
-    VT_INT = 22,        // deprecated, don't use it!
-    VT_UINT = 23,       // deprecated, don't use it!
-    VT_RESERVED = 0x8000,
-    VT_ILLEGAL = 0xffff,
-    VT_ILLEGALMASKED = 0xfff,
-    VT_TYPEMASK = 0xfff
-};
-
-typedef ULONG               PROPID;
-typedef struct tagVARIANT   VARIANT;
-
-typedef VARIANT*            LPVARIANT;
-typedef VARIANT             VARIANTARG;
-typedef VARIANT*            LPVARIANTARG;
-typedef VARIANT*            PVARIANT;
-typedef const VARIANT*      PCVARIANT;
-
-typedef struct tagDISPPARAMS
-{
-    /* [size_is] */ VARIANTARG* rgvarg;
-    /* [size_is] */ DISPID* rgdispidNamedArgs;
-    uint32_t cArgs;
-    uint32_t cNamedArgs;
-} 	DISPPARAMS;
-
-typedef struct tagEXCEPINFO {
-    WORD  wCode;
-    WORD  wReserved;
-    BSTR  bstrSource;
-    BSTR  bstrDescription;
-    BSTR  bstrHelpFile;
-    DWORD dwHelpContext;
-    PVOID pvReserved;
-    HRESULT(* pfnDeferredFillIn)(struct tagEXCEPINFO*);
-    SCODE scode;
-} EXCEPINFO, * LPEXCEPINFO;
-
-typedef CY CURRENCY;
-
-typedef struct tagSAFEARRAYBOUND
-{
-    ULONG cElements;
-    LONG lLbound;
-} 	SAFEARRAYBOUND;
-
-typedef struct tagSAFEARRAY
-{
-    USHORT cDims;
-    USHORT fFeatures;
-    ULONG cbElements;
-    ULONG cLocks;
-    PVOID pvData;
-    SAFEARRAYBOUND rgsabound[1];
-} 	SAFEARRAY;
-
-typedef struct tagDEC {
-    USHORT wReserved;
-    union {
-        struct {
-            BYTE scale;
-            BYTE sign;
-        } DUMMYSTRUCTNAME;
-        USHORT signscale;
-    } DUMMYUNIONNAME;
-    ULONG Hi32;
-    union {
-        struct {
-            ULONG Lo32;
-            ULONG Mid32;
-        } DUMMYSTRUCTNAME2;
-        ULONGLONG Lo64;
-    } DUMMYUNIONNAME2;
-} DECIMAL;
-
-class IUnknown
-{
-public:
-    virtual HRESULT QueryInterface(
-        /* [in] */ REFIID riid,
-        /* [iid_is][out] */ void** ppvObject) = 0;
-
-    virtual ULONG AddRef(void) = 0;
-    virtual ULONG Release(void) = 0;
-};
-
-class ITypeInfo : public IUnknown
-{
-public:
-
-};
-
-class IRecordInfo : public IUnknown
-{
-public:
-
-};
-
-class IDispatch : public IUnknown
-{
-public:
-    virtual HRESULT GetTypeInfoCount(
-        /* [out] */ uint32_t* pctinfo) = 0;
-
-    virtual HRESULT GetTypeInfo(
-        /* [in] */ uint32_t iTInfo,
-        /* [in] */ LCID lcid,
-        /* [out] */ ITypeInfo** ppTInfo) = 0;
-
-    virtual HRESULT GetIDsOfNames(
-        /* [in] */ REFIID riid,
-        /* [size_is][in] */ LPOLESTR* rgszNames,
-        /* [range][in] */ uint32_t cNames,
-        /* [in] */ LCID lcid,
-        /* [size_is][out] */ DISPID* rgDispId) = 0;
-
-    virtual /* [local] */ HRESULT Invoke(
-        /* [annotation][in] */
-          DISPID dispIdMember,
-        /* [annotation][in] */
-          REFIID riid,
-        /* [annotation][in] */
-          LCID lcid,
-        /* [annotation][in] */
-          WORD wFlags,
-        /* [annotation][out][in] */
-          DISPPARAMS* pDispParams,
-        /* [annotation][out] */
-          VARIANT* pVarResult,
-        /* [annotation][out] */
-          EXCEPINFO* pExcepInfo,
-        /* [annotation][out] */
-        uint32_t* puArgErr) = 0;
-
-};
-
-class ISequentialStream : public IUnknown
-{
-public:
-    virtual HRESULT Read(
-        /* [annotation] */
-        void* pv,
-        /* [annotation][in] */
-        ULONG cb,
-        /* [annotation] */
-        ULONG * pcbRead) = 0;
-
-    virtual HRESULT Write(
-        /* [annotation] */
-        const void* pv,
-        /* [annotation][in] */
-        ULONG cb,
-        /* [annotation] */
-        ULONG* pcbWritten) = 0;
-};
-
-typedef struct tagSTATSTG
-{
-    LPOLESTR pwcsName;
-    DWORD type;
-    ULARGE_INTEGER cbSize;
-    FILETIME mtime;
-    FILETIME ctime;
-    FILETIME atime;
-    DWORD grfMode;
-    DWORD grfLocksSupported;
-    CLSID clsid;
-    DWORD grfStateBits;
-    DWORD reserved;
-} 	STATSTG;
-
-typedef
-enum tagSTGTY
-{
-    STGTY_STORAGE = 1,
-    STGTY_STREAM = 2,
-    STGTY_LOCKBYTES = 3,
-    STGTY_PROPERTY = 4
-} 	STGTY;
-
-typedef
-enum tagSTREAM_SEEK
-{
-    STREAM_SEEK_SET = SEEK_SET,
-    STREAM_SEEK_CUR = SEEK_CUR,
-    STREAM_SEEK_END = SEEK_END
-} 	STREAM_SEEK;
-
-#define CWCSTORAGENAME 32
-
-/* Storage instantiation modes */
-#define STGM_DIRECT             0x00000000L
-#define STGM_TRANSACTED         0x00010000L
-#define STGM_SIMPLE             0x08000000L
-
-#define STGM_READ               0x00000000L
-#define STGM_WRITE              0x00000001L
-#define STGM_READWRITE          0x00000002L
-
-#define STGM_SHARE_DENY_NONE    0x00000040L
-#define STGM_SHARE_DENY_READ    0x00000030L
-#define STGM_SHARE_DENY_WRITE   0x00000020L
-#define STGM_SHARE_EXCLUSIVE    0x00000010L
-
-#define STGM_PRIORITY           0x00040000L
-#define STGM_DELETEONRELEASE    0x04000000L
-#define STGM_NOSCRATCH          0x00100000L
-
-#define STGM_CREATE             0x00001000L
-#define STGM_CONVERT            0x00020000L
-#define STGM_FAILIFTHERE        0x00000000L
-
-#define STGM_NOSNAPSHOT         0x00200000L
-#define STGM_DIRECT_SWMR        0x00400000L
-
-typedef DWORD STGFMT;
-
-#define STGFMT_STORAGE          0
-#define STGFMT_NATIVE           1
-#define STGFMT_FILE             3
-#define STGFMT_ANY              4
-#define STGFMT_DOCFILE          5
-
-typedef enum tagSTATFLAG
-{
-    STATFLAG_DEFAULT = 0,
-    STATFLAG_NONAME = 1,
-    STATFLAG_NOOPEN = 2
-} STATFLAG;
-
-#define FILE_TYPE_UNKNOWN   0x0000
-#define FILE_TYPE_DISK      0x0001
-#define FILE_TYPE_CHAR      0x0002
-#define FILE_TYPE_PIPE      0x0003
-#define FILE_TYPE_REMOTE    0x8000
-
-
-#define STD_INPUT_HANDLE    ((DWORD)-10)
-#define STD_OUTPUT_HANDLE   ((DWORD)-11)
-#define STD_ERROR_HANDLE    ((DWORD)-12)
-
-#define NOPARITY            0
-#define ODDPARITY           1
-#define EVENPARITY          2
-#define MARKPARITY          3
-#define SPACEPARITY         4
-
-#define ONESTOPBIT          0
-#define ONE5STOPBITS        1
-#define TWOSTOPBITS         2
-
-#define IGNORE              0       // Ignore signal
-#define INFINITE            0xFFFFFFFF  // Infinite timeout
-
-//
-// Baud rates at which the communication device operates
-//
-
-#define CBR_110             110
-#define CBR_300             300
-#define CBR_600             600
-#define CBR_1200            1200
-#define CBR_2400            2400
-#define CBR_4800            4800
-#define CBR_9600            9600
-#define CBR_14400           14400
-#define CBR_19200           19200
-#define CBR_38400           38400
-#define CBR_56000           56000
-#define CBR_57600           57600
-#define CBR_115200          115200
-#define CBR_128000          128000
-#define CBR_256000          256000
-
-//
-// Error Flags
-//
-
-#define CE_RXOVER           0x0001  // Receive Queue overflow
-#define CE_OVERRUN          0x0002  // Receive Overrun Error
-#define CE_RXPARITY         0x0004  // Receive Parity Error
-#define CE_FRAME            0x0008  // Receive Framing error
-#define CE_BREAK            0x0010  // Break Detected
-#define CE_TXFULL           0x0100  // TX Queue is full
-#define CE_PTO              0x0200  // LPTx Timeout
-#define CE_IOE              0x0400  // LPTx I/O Error
-#define CE_DNS              0x0800  // LPTx Device not selected
-#define CE_OOP              0x1000  // LPTx Out-Of-Paper
-#define CE_MODE             0x8000  // Requested mode unsupported
-
-#define IE_BADID            (-1)    // Invalid or unsupported id
-#define IE_OPEN             (-2)    // Device Already Open
-#define IE_NOPEN            (-3)    // Device Not Open
-#define IE_MEMORY           (-4)    // Unable to allocate queues
-#define IE_DEFAULT          (-5)    // Error in default parameters
-#define IE_HARDWARE         (-10)   // Hardware Not Present
-#define IE_BYTESIZE         (-11)   // Illegal Byte Size
-#define IE_BAUDRATE         (-12)   // Unsupported BaudRate
-
-//
-// Events
-//
-
-#define EV_RXCHAR           0x0001  // Any Character received
-#define EV_RXFLAG           0x0002  // Received certain character
-#define EV_TXEMPTY          0x0004  // Transmitt Queue Empty
-#define EV_CTS              0x0008  // CTS changed state
-#define EV_DSR              0x0010  // DSR changed state
-#define EV_RLSD             0x0020  // RLSD changed state
-#define EV_BREAK            0x0040  // BREAK received
-#define EV_ERR              0x0080  // Line status error occurred
-#define EV_RING             0x0100  // Ring signal detected
-#define EV_PERR             0x0200  // Printer error occured
-#define EV_RX80FULL         0x0400  // Receive buffer is 80 percent full
-#define EV_EVENT1           0x0800  // Provider specific event 1
-#define EV_EVENT2           0x1000  // Provider specific event 2
-
-//
-// Escape Functions
-//
-
-#define SETXOFF             1       // Simulate XOFF received
-#define SETXON              2       // Simulate XON received
-#define SETRTS              3       // Set RTS high
-#define CLRRTS              4       // Set RTS low
-#define SETDTR              5       // Set DTR high
-#define CLRDTR              6       // Set DTR low
-#define RESETDEV            7       // Reset device if possible
-#define SETBREAK            8       // Set the device break line.
-#define CLRBREAK            9       // Clear the device break line.
-
-//
-// PURGE function flags.
-//
-#define PURGE_TXABORT       0x0001  // Kill the pending/current writes to the comm port.
-#define PURGE_RXABORT       0x0002  // Kill the pending/current reads to the comm port.
-#define PURGE_TXCLEAR       0x0004  // Kill the transmit queue if there.
-#define PURGE_RXCLEAR       0x0008  // Kill the typeahead buffer if there.
-
-#define LPTx                0x80    // Set if ID is for LPT device
-
-//
-// Modem Status Flags
-//
-#define MS_CTS_ON           ((DWORD)0x0010)
-#define MS_DSR_ON           ((DWORD)0x0020)
-#define MS_RING_ON          ((DWORD)0x0040)
-#define MS_RLSD_ON          ((DWORD)0x0080)
-
-//
-// WaitSoundState() Constants
-//
-
-#define S_QUEUEEMPTY        0
-#define S_THRESHOLD         1
-#define S_ALLTHRESHOLD      2
-
-//
-// Accent Modes
-//
-
-#define S_NORMAL      0
-#define S_LEGATO      1
-#define S_STACCATO    2
-
-//
-// SetSoundNoise() Sources
-//
-
-#define S_PERIOD512   0     // Freq = N/512 high pitch, less coarse hiss
-#define S_PERIOD1024  1     // Freq = N/1024
-#define S_PERIOD2048  2     // Freq = N/2048 low pitch, more coarse hiss
-#define S_PERIODVOICE 3     // Source is frequency from voice channel (3)
-#define S_WHITE512    4     // Freq = N/512 high pitch, less coarse hiss
-#define S_WHITE1024   5     // Freq = N/1024
-#define S_WHITE2048   6     // Freq = N/2048 low pitch, more coarse hiss
-#define S_WHITEVOICE  7     // Source is frequency from voice channel (3)
-
-#define S_SERDVNA     (-1)  // Device not available
-#define S_SEROFM      (-2)  // Out of memory
-#define S_SERMACT     (-3)  // Music active
-#define S_SERQFUL     (-4)  // Queue full
-#define S_SERBDNT     (-5)  // Invalid note
-#define S_SERDLN      (-6)  // Invalid note length
-#define S_SERDCC      (-7)  // Invalid note count
-#define S_SERDTP      (-8)  // Invalid tempo
-#define S_SERDVL      (-9)  // Invalid volume
-#define S_SERDMD      (-10) // Invalid mode
-#define S_SERDSH      (-11) // Invalid shape
-#define S_SERDPT      (-12) // Invalid pitch
-#define S_SERDFQ      (-13) // Invalid frequency
-#define S_SERDDR      (-14) // Invalid duration
-#define S_SERDSR      (-15) // Invalid source
-#define S_SERDST      (-16) // Invalid state
-
-#define NMPWAIT_WAIT_FOREVER            0xffffffff
-#define NMPWAIT_NOWAIT                  0x00000001
-#define NMPWAIT_USE_DEFAULT_WAIT        0x00000000
-
-#define OF_READ             0x00000000
-#define OF_WRITE            0x00000001
-#define OF_READWRITE        0x00000002
-#define OF_SHARE_COMPAT     0x00000000
-#define OF_SHARE_EXCLUSIVE  0x00000010
-#define OF_SHARE_DENY_WRITE 0x00000020
-#define OF_SHARE_DENY_READ  0x00000030
-#define OF_SHARE_DENY_NONE  0x00000040
-#define OF_PARSE            0x00000100
-#define OF_DELETE           0x00000200
-#define OF_VERIFY           0x00000400
-#define OF_CANCEL           0x00000800
-#define OF_CREATE           0x00001000
-#define OF_PROMPT           0x00002000
-#define OF_EXIST            0x00004000
-#define OF_REOPEN           0x00008000
-
-class IStream : public ISequentialStream
-{
-public:
-    virtual HRESULT Seek(
-        /* [in] */ LARGE_INTEGER dlibMove,
-        /* [in] */ DWORD dwOrigin,
-        /* [annotation] */
-        ULARGE_INTEGER* plibNewPosition) = 0;
-
-    virtual HRESULT SetSize(
-        /* [in] */ ULARGE_INTEGER libNewSize) = 0;
-
-    virtual /* [local] */ HRESULT CopyTo(
-        /* [annotation][unique][in] */
-         IStream* pstm,
-        /* [in] */ ULARGE_INTEGER cb,
-        /* [annotation] */
-        ULARGE_INTEGER* pcbRead,
-        /* [annotation] */
-        ULARGE_INTEGER* pcbWritten) = 0;
-
-    virtual HRESULT Commit(
-        /* [in] */ DWORD grfCommitFlags) = 0;
-
-    virtual HRESULT Revert(void) = 0;
-
-    virtual HRESULT LockRegion(
-        /* [in] */ ULARGE_INTEGER libOffset,
-        /* [in] */ ULARGE_INTEGER cb,
-        /* [in] */ DWORD dwLockType) = 0;
-
-    virtual HRESULT UnlockRegion(
-        /* [in] */ ULARGE_INTEGER libOffset,
-        /* [in] */ ULARGE_INTEGER cb,
-        /* [in] */ DWORD dwLockType) = 0;
-
-    virtual HRESULT Stat(
-        /* [out] */ STATSTG* pstatstg,
-        /* [in] */ DWORD grfStatFlag) = 0;
-
-    virtual HRESULT Clone(
-        /* [out] */ IStream** ppstm) = 0;
-
-};
-
-typedef IStream* LPSTREAM;
-
-class IPersist : public IUnknown
-{
-public:
-    virtual HRESULT GetClassID(
-        /* [out] */ CLSID* pClassID) = 0;
-
-};
-
-class IPersistStream : public IPersist
-{
-public:
-    virtual HRESULT IsDirty(void) = 0;
-
-    virtual HRESULT Load(
-        /* [unique][in] */ IStream* pStm) = 0;
-
-    virtual HRESULT Save(
-        /* [unique][in] */ IStream* pStm,
-        /* [in] */ BOOL fClearDirty) = 0;
-
-    virtual HRESULT GetSizeMax(
-        /* [out] */ ULARGE_INTEGER* pcbSize) = 0;
-
-};
-
-class IPersistStreamInit : public IPersist
-{
-public:
-    virtual HRESULT IsDirty(void) = 0;
-
-    virtual HRESULT Load(
-        /* [in] */ LPSTREAM pStm) = 0;
-
-    virtual HRESULT Save(
-        /* [in] */ LPSTREAM pStm,
-        /* [in] */ BOOL fClearDirty) = 0;
-
-    virtual HRESULT GetSizeMax(
-        /* [out] */ ULARGE_INTEGER* pCbSize) = 0;
-
-    virtual HRESULT InitNew(void) = 0;
-};
-
-extern const IID IID_IUnknown;
-extern const IID IID_IPersistStreamInit;
-extern const IID IID_IPersistStream;
-extern const IID IID_IStream;
-extern const IID IID_ISequentialStream;
-
-struct tagVARIANT
-{
-    VARTYPE vt;
-    union
-    {
-        LONGLONG        llVal;
-        LONG            lVal;
-        BYTE            bVal;
-        SHORT           iVal;
-        FLOAT           fltVal;
-        DOUBLE          dblVal;
-        VARIANT_BOOL    boolVal;
-        DATE            date;
-        BSTR            bstrVal;
-        IUnknown*       punkVal;
-        IDispatch*      pdispVal;
-        CHAR            cVal;
-        USHORT          uiVal;
-        ULONG           ulVal;
-        ULONGLONG       ullVal;
-    };
-};
-
-bool CreateProcess(const char* cmd, FILE** readPipe, FILE** writePipe = nullptr);
-
-BSTR SysAllocString(const OLECHAR* psz);
-BSTR SysAllocStringLen(const OLECHAR* psz, size_t len);
-size_t SysStringLen(BSTR strVal);
-
-inline void SysFreeString(BSTR bstrString)
-{
-    if (bstrString)
-    {
-        ::free((void*)bstrString);
-    }
-}
-
-inline void VariantInit(PVARIANT var)
-{
-    if (var)
-    {
-        memset(var, 0, sizeof(VARIANT));
-    }
-}
-
-HRESULT VariantClear(PVARIANT var);
-HRESULT VariantCopyInd(VARIANT* pvarDest, const VARIANTARG* pvargSrc);
-HRESULT VariantChangeType(VARIANTARG* pvargDest, const VARIANTARG* pvarSrc, USHORT wFlags, VARTYPE vt);
-HRESULT CreateStreamOnHGlobal(HGLOBAL hGlobal, BOOL fDeleteOnRelease, LPSTREAM* ppstm);
-
-inline HRESULT VariantCopy(VARIANTARG* pvargDest, const VARIANTARG* pvargSrc)
-{
-    return VariantCopyInd(pvargDest, pvargSrc);
-}
-
-#endif // _WIN32
 
 template <class T>
 class SharedPtr
@@ -1537,20 +558,11 @@ public:
         const std::lock_guard<std::mutex> guard(m_mtxData);
         FILE* h = nullptr;
 
-#ifdef _WIN32
         fopen_s(&h, path.c_str(), "r+b");
-#else
-        h = fopen64(path.c_str(), "r+b");
-#endif
         if (h)
         {
-#ifdef _WIN32
             fseek(h, 0, SEEK_END);
             const size_t size = static_cast<size_t>(ftell(h));
-#else
-            fseeko64(h, 0, SEEK_END);
-            const size_t size = static_cast<size_t>(ftello64(h));
-#endif
             bool result = true;
 
             if (size)
@@ -1564,11 +576,7 @@ public:
                     fclose(h);
                     return false;
                 }
-#ifdef _WIN32
                 fseek(h, 0, SEEK_SET);
-#else
-                fseeko64(h, 0, SEEK_SET);
-#endif
                 result = fread(m_buffer.data(), 1, size, h) == size;
             }
             fclose(h);
@@ -1583,18 +591,10 @@ public:
 
         FILE* h = nullptr;
 
-#ifdef _WIN32
         fopen_s(&h, path.c_str(), append ? "a+b" : "r+b");
-#else
-        h = fopen64(path.c_str(), append ? "a+b" : "r+b");
-#endif
         if (!h)
         {
-#ifdef _WIN32
             fopen_s(&h, path.c_str(), append ? "ab" : "wb");
-#else
-            h = fopen64(path.c_str(), append ? "ab" : "wb");
-#endif
         }
         if (h)
         {
@@ -2243,13 +1243,11 @@ public:
         punkVal = nullptr;
         operator=(std::move(src));
     }
-#ifdef _WIN32
     Variant(long nSrc)
     {
         vt = VT_I4;
         lVal = nSrc;
     }
-#endif
     template<class T>
     Variant(T nSrc, VARTYPE vtSrc)
     {
@@ -2342,11 +1340,7 @@ public:
     {
         Clear();
 
-#ifdef _WIN32
         bstrVal = SysAllocStringLen(lpszSrc.c_str(), static_cast<UINT>(lpszSrc.length()));
-#else
-        bstrVal = SysAllocStringLen(lpszSrc.c_str(), lpszSrc.length());
-#endif
 
         vt = VT_BSTR;
         return *this;
@@ -2355,11 +1349,7 @@ public:
     {
         Clear();
 
-#ifdef _WIN32
         bstrVal = SysAllocStringLen(lpszSrc.data(), static_cast<UINT>(lpszSrc.length()));
-#else
-        bstrVal = SysAllocStringLen(lpszSrc.data(), lpszSrc.length());
-#endif
 
         vt = VT_BSTR;
         return *this;
@@ -2536,7 +1526,6 @@ public:
         ulVal = nSrc;
         return *this;
     }
-#ifdef _WIN32
     Variant& operator=(long nSrc)
     {
         if (vt != VT_I4)
@@ -2547,7 +1536,6 @@ public:
         lVal = nSrc;
         return *this;
     }
-#endif
 
     // Comparison Operators
 public:
@@ -4126,22 +3114,16 @@ inline std::string GetHomeDirectoryA()
 
     DWORD offset = 0;
 
-#ifdef _WIN32
     offset = GetEnvironmentVariableA(
         "HOMEDRIVE"
         , path, 2048);
-#endif
 
     if (offset >= 2048)
     {
         throw std::runtime_error("buffer overflow");
     }
     GetEnvironmentVariableA(
-#ifdef _WIN32
         "HOMEPATH"
-#else
-        "HOME"
-#endif        
         , path+offset, 2048-offset);
     return path;
 }

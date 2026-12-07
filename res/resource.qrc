@@ -1,8 +1,8 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
     <qresource>
-        <file>ShairportQt.png</file>
-        <file>ShairportQt.ico</file>
+        <file>SonoraPlay.png</file>
+        <file>SonoraPlay.ico</file>
         <file>settings-16.ico</file>
         <file>exit-16.ico</file>
         <file>info-16.ico</file>

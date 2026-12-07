@@ -12,8 +12,6 @@
 
 namespace KeyboardHook
 {
-#ifdef _WIN32
-
 	//
 	// The low-level keyboard hook runs on a dedicated thread with its own message loop:
 	// a WH_KEYBOARD_LL hook procedure is called in the context of the thread which installed it,
@@ -334,15 +332,4 @@ namespace KeyboardHook
 	{
 		return g_theKeyboardHook.Setup(callback);
 	}
-
-#else // _WIN32
-
-	Handle Setup(ICallback*)
-	{
-		return std::make_unique<ScopeContext>([]() -> void
-			{
-			});
-	}
-
-#endif // _WIN32
 }

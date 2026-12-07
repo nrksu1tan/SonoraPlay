@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <mutex>
 
-// output settings shared by the Windows (WASAPI) and the Linux (ALSA) output
-namespace AlsaAudio
+// settings of the audio output (the WASAPI player in AudioPlayer.cpp)
+namespace Audio
 {
     namespace
     {

@@ -33,7 +33,6 @@ bld/
 [Ll]ogs/
 build/
 out/
-/shairport-qt_1.*
 
 # Visual Studio 2015/2017 cache/options directory
 .vs/*
@@ -402,6 +401,11 @@ FodyWeavers.xsd
 
 # JetBrains Rider
 *.sln.iml
-windows/ShairportQt.exe
-windows/Output/ShairportQt_Setup_*.exe
-linux/install_orig.sh
+
+# Local CMake presets, other editors and OS files
+CMakeUserPresets.json
+.idea/
+.cache/
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -23,7 +23,7 @@ method, path and content type.
 | SETUP phase 2: realtime audio (type 96), UDP | ✅ basic (no retransmission requests) |
 | RECORD, SETRATEANCHORTIME, FLUSHBUFFERED, TEARDOWN (stream / session) | ✅ |
 | SET_PARAMETER volume, DMAP/artwork metadata, progress | ✅ (shared with AirPlay 1) |
-| DACP remote control (play/pause/next... from the UI / SMTC / MPRIS) | ✅ (via `DACP-ID`/`Active-Remote` headers) |
+| DACP remote control (play/pause/next... from the UI / SMTC) | ✅ (via `DACP-ID`/`Active-Remote` headers) |
 | PTP timing | ⚠️ passive slave on UDP 319/320. If the ports can't be bound, it falls back to local timing |
 | Password protection | ❌ AP2 is disabled while a password is set (only AP1 is advertised) |
 | HomeKit pairing, multi-room, video, mirroring… | ❌ see [AirPlay2-OptionalFeatures.md](AirPlay2-OptionalFeatures.md) |
@@ -36,9 +36,9 @@ dialog or the `EnableAirPlay2` config value. It is only available when the build
 - **OpenSSL ≥ 3** (already required): Ed25519, X25519, ChaCha20-Poly1305, HKDF-SHA512, SHA-512 and the SRP big-number
   math.
 - **FFmpeg** (`libavcodec`, `libavutil`, `libswresample`): decodes ALAC and AAC and resamples 48 kHz to the 44.1 kHz
-  output pipeline. CMake option `SHAIRPORT_WITH_FFMPEG` (default `ON`). It uses `pkg-config` on Unix and
-  `find_package(FFMPEG)` (vcpkg: `ffmpeg[avcodec,swresample]`) on Windows. Without FFmpeg, ShairportQt builds and
-  behaves exactly as before: AP2 is unavailable.
+  output pipeline. CMake option `SONORA_WITH_FFMPEG` (default `ON`). It uses `find_package(FFMPEG)`
+  (vcpkg: `ffmpeg[avcodec,swresample]`). Without FFmpeg, Sonora Play builds and behaves exactly as before: AP2 is
+  unavailable.
 - No other new libraries. TLV8, binary plists, SRP and the PTP parser are implemented in `lib/airplay2/`.
 
 ## Architecture
@@ -64,7 +64,7 @@ dialog or the `EnableAirPlay2` config value. It is only available when the build
 - `AirPlay2Handler` (`Service` + `Connection`): the AP2 RTSP logic, the device identity (Ed25519 key `AirPlay2Key`, `pi`,
   `psi` stored in the config), the feature flags and the TXT records.
 - `Ap2AudioSession`: data and control sockets, decryption, a jitter queue, anchor/PTP-based start, decoding through
-  `Ap2Decoder`, and output into the existing ALSA / WASAPI pipe (`BlobStream` + `AlsaAudio::Play`).
+  `Ap2Decoder`, and output into the existing WASAPI pipe (`BlobStream` + `Audio::Play`).
 - `PtpClock`: a passive PTP (IEEE 1588v2) listener. It parses Sync/Follow_Up and Announce messages and keeps a
   per-clock-ID offset to the local monotonic clock.
 
@@ -82,19 +82,19 @@ It's the value shairport-sync uses, minus bit 50 (metadata as binary plist, see 
 With bit 14 (MFi soft FairPlay), iOS sends `POST /fp-setup` (two messages) right after the transient pair-setup; without it,
 iOS hangs up after the pairing (seen with a real iPhone). Like shairport-sync, `FairPlaySetup.cpp` answers with fixed replies
 taken from Shairport Sync (MIT licence, notice kept in the file). Nothing is decrypted with FairPlay: the AirPlay 2 audio keys come
-from the pairing. This reverses the "don't implement FairPlay" recommendation of `AirPlay2-Investigation.md` for this handshake
+from the pairing. This reverses the "don't implement FairPlay" recommendation of [AirPlay2-Investigation.md](AirPlay2-Investigation.md) for this handshake
 only; review it before release.
 
 ## Testing
 
-- Unit tests (`ShairportQtTest`) cover: TLV8, binary plist, SRP, transient pairing with a client, a wrong PIN,
+- Unit tests (`SonoraPlayTest`) cover: TLV8, binary plist, SRP, transient pairing with a client, a wrong PIN,
   pair-verify followed by a transient pair-setup, the full pair-setup (M1–M6), PTP parsing and offsets, audio packet decryption, the format tables, an ALAC decode (bit-exact),
   the connection details string and `/info` with the TXT records.
-- Manual end-to-end: `ShairportQtTest --gtest_also_run_disabled_tests --gtest_filter=*ServeForManualTesting*` runs a
+- Manual end-to-end: `SonoraPlayTest --gtest_also_run_disabled_tests --gtest_filter=*ServeForManualTesting*` runs a
   real `RaopServer` with AP2 enabled for `AP2_SERVE_SECONDS` (default 30) seconds. You can connect a real iPhone
   (if mDNS works) or a scripted client to it. `test/tools/ap2_client.py` is an independent Python sender that goes through `/info`, transient
   pair-setup, encrypted SETUP ×2, RECORD, SETRATEANCHORTIME, buffered ALAC audio, FLUSHBUFFERED and TEARDOWN
-  against this harness (verified during development; the ALSA output needs a sound device). An optional second
+  against this harness (verified during development; the audio output needs a sound device). An optional second
   argument keeps the stream open for that many seconds (e.g. `ap2_client.py 5000 10`) so you can look at the UI.
 - Windows x64 Release build and all 49 enabled unit tests verified with MSVC 2022,
   official prebuilt Qt 6.8.1, shared FFmpeg 8.1, and the remaining dependencies from
@@ -114,10 +114,10 @@ only; review it before release.
   `ShowConnectionInfo`, on by default). Every change is also logged as `Connection: ...`.
 - Enable "Log to file" (or start with `-log`). The AP2 messages are prefixed with `AirPlay2:`. The log file is buffered;
   to follow a connection attempt live, start with `-debug` and redirect the standard output
-  (e.g. `Start-Process ShairportQt.exe -ArgumentList -debug -RedirectStandardOutput ap2.log`).
+  (e.g. `Start-Process SonoraPlay.exe -ArgumentList -debug -RedirectStandardOutput ap2.log`).
 - `failed to decrypt the control channel` right after pairing: the sender and the receiver disagree on when the
   encryption starts. Check the order of the `pair-verify` / `pair-setup` messages in the log.
 - `can't bind PTP ports 319/320`: see the PTP section in the [optional features](AirPlay2-OptionalFeatures.md#ptp-timing).
   Playback still works, but the start time isn't synchronized.
 - iOS doesn't show the AirPlay 2 badge / still uses AP1: check that `_airplay._tcp` is published
-  (`avahi-browse -r _airplay._tcp`) and that no password is set.
+  (for example with `dns-sd -B _airplay._tcp` on a Mac, or on a PC with Bonjour) and that no password is set.

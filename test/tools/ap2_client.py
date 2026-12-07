@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Independent AirPlay 2 sender used to smoke-test ShairportQt's receiver.
+"""Independent AirPlay 2 sender used to smoke-test Sonora Play's receiver.
 
 Start the receiver harness first:
-    ShairportQtTest --gtest_also_run_disabled_tests --gtest_filter=*ServeForManualTesting*
+    SonoraPlayTest --gtest_also_run_disabled_tests --gtest_filter=*ServeForManualTesting*
 then run:  python3 test/tools/ap2_client.py [port]   (requires: pip install cryptography)
 """
 import hashlib, os, plistlib, socket, struct, sys, time

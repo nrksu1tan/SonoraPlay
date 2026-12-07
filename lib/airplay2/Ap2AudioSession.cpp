@@ -12,17 +12,10 @@
 #include <cstdlib>
 #include <cstring>
 
-#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mmsystem.h>
 #pragma comment(lib, "winmm.lib")
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#endif
 
 // Timed playback
 // --------------
@@ -134,23 +127,11 @@ namespace AirPlay2
     bool WaitReadable(const sockpp::socket& socket, int ms) noexcept
     {
         const auto handle = socket.handle();
-#ifdef _WIN32
         fd_set set;
         FD_ZERO(&set);
         FD_SET(handle, &set);
         timeval tv{ ms / 1000, (ms % 1000) * 1000 };
         return ::select(0, &set, nullptr, nullptr, &tv) > 0;
-#else
-        // not select(): FD_SET writes out of bounds for descriptors >= FD_SETSIZE
-        if (handle < 0)
-        {
-            return false;
-        }
-        pollfd pfd{};
-        pfd.fd = handle;
-        pfd.events = POLLIN;
-        return ::poll(&pfd, 1, ms) > 0;
-#endif
     }
 
     bool IsPeerAddress(const sockpp::socket& socket, const string& host) noexcept
@@ -987,7 +968,7 @@ namespace AirPlay2
         m_pcm->SetMode(BlobStream::Mode::pipeOpen);
 
         // the stream's own rate and sample format (ALAC: integer PCM, AAC: float): nothing is lost
-        AlsaAudio::WaveHeader hdrWav;
+        Audio::WaveHeader hdrWav;
         hdrWav.init(static_cast<uint32_t>(m_pcmFormat.sampleRate), static_cast<uint8_t>(m_pcmFormat.bitsPerSample),
             static_cast<uint8_t>(m_pcmFormat.channels), m_pcmFormat.isFloat);
         m_pcm->Write(&hdrWav, hdrWav.mySize(), nullptr);
@@ -1011,16 +992,14 @@ namespace AirPlay2
         {
             m_inhibitor = make_unique<SuspendInhibitor>("Sonora Play", "Playing");
         }
-#ifdef _WIN32
         // the player waits a few ms at a time: the default timer resolution (15.6 ms) is too coarse
         if (!m_timerResolution)
         {
             m_timerResolution = timeBeginPeriod(1) == TIMERR_NOERROR;
         }
-#endif
         // the output starts with silence right away: the audio starts when it's due (in sync)
         WriteSilence(NsToFrames(PipeTargetNs, m_pcmFormat.sampleRate));
-        m_playAudio = AlsaAudio::Play(m_pcm, m_audioDevice);
+        m_playAudio = Audio::Play(m_pcm, m_audioDevice);
 
         spdlog::info("AirPlay2: audio output opened: {} Hz, {}, {} channels", m_pcmFormat.sampleRate, DescribeSampleFormat(m_pcmFormat), m_pcmFormat.channels);
         return true;
@@ -1062,13 +1041,11 @@ namespace AirPlay2
         m_lastBlock.clear();
         m_primer.reset();
         m_inhibitor.reset();
-#ifdef _WIN32
         if (m_timerResolution)
         {
             timeEndPeriod(1);
             m_timerResolution = false;
         }
-#endif
     }
 
     void Ap2AudioSession::DiscardOutput() noexcept

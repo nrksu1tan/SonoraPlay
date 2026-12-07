@@ -1,6 +1,6 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
-// Used by ShairportQt.rc
+// Used by SonoraPlay.rc
 //
 #define IDI_ICON1                       101
 

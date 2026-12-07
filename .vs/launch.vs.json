@@ -5,8 +5,8 @@
     {
       "type": "default",
       "project": "CMakeLists.txt",
-      "projectTarget": "ShairportQtTest.exe",
-      "name": "ShairportQtTest.exe",
+      "projectTarget": "SonoraPlayTest.exe",
+      "name": "SonoraPlayTest.exe",
       "args": [
         "--gtest_filter=*ValuesToDouble*"
       ]
@@ -14,8 +14,8 @@
     {
       "type": "default",
       "project": "CMakeLists.txt",
-      "projectTarget": "ShairportQt.exe",
-      "name": "ShairportQt.exe"
+      "projectTarget": "SonoraPlay.exe",
+      "name": "SonoraPlay.exe"
     }
   ]
 }

@@ -21,14 +21,10 @@ namespace Localization::Catalan
 			return "Tancar"s;
 
 		case StringID::BONJOUR_INSTALL:
-#ifdef _WIN32
 			return R"(<p>Si us plau, instal·la Bonjour per Windows des d'aquest enllaç:</p>
                       <p><a href="https://support.apple.com/kb/DL999">https://support.apple.com/kb/DL999</a></p>)"s;
-#else
-			return "Si us plau, instal·la el servei avahi-daemon i la llibreria libavahi-compat-libdnssd-dev."s;
-#endif
 		case StringID::TROUBLE_SHOOT_RAOP_SERVICE:
-			return "El servei AirPlay no s'ha pogut iniciar.\nSi us plau, activa el servei Bonjour/Avahi."s;
+			return "El servei AirPlay no s'ha pogut iniciar.\nSi us plau, activa el servei Bonjour."s;
 
 		case StringID::RECONFIG_RAOP_SERVICE:
 			return "L'emissió d'àudio s'aturarà breument per reconfigurar el programa!"s;
@@ -169,11 +165,7 @@ namespace Localization::Catalan
 			return "Apujar volum"s;
 
 		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
-#ifdef _WIN32
 			return "Control multim\xc3\xa8" "dia integrat al sistema (SMTC)"s;
-#else
-			return "Control multim\xc3\xa8" "dia integrat al sistema (MPRIS)"s;
-#endif
 
 		case StringID::LABEL_DNS_SD:
 			return "Descobriment de serveis"s;

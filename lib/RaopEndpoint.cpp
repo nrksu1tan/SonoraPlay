@@ -141,10 +141,8 @@ RtpEndpoint::RtpEndpoint(IRtpRequestHandler* requestHandler, const string& peer 
             m_socket = make_unique<sockpp::udp6_socket>();
         }
 
-#ifdef _WIN32
         const DWORD timeout = 1000;
         m_socket->set_option(SOL_SOCKET, SO_RCVTIMEO, static_cast<const void*>(& timeout), static_cast<socklen_t>(sizeof(timeout)));
-#endif
         if (!m_socket->bind(*addr))
         {
             continue;

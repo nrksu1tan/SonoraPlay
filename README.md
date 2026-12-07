@@ -20,9 +20,9 @@ The renaming and the Windows-specific work are in progress.
 | Platform | Windows 10/11 (x64, arm64) |
 
 To turn on AirPlay 2, check "AirPlay 2 (experimental)" in the options dialog. Details are in
-[doc/AirPlay2.md](doc/AirPlay2.md).
+[docs/AirPlay2.md](docs/AirPlay2.md).
 
-Linux code inherited from ShairportQt is still in the tree, but this project doesn't maintain or test it.
+Sonora Play runs on Windows only. The Linux support of ShairportQt has been removed.
 
 ## Roadmap
 
@@ -90,14 +90,13 @@ OpenSSL, spdlog, sockpp, WinToast, GTest, and FFmpeg (`avcodec`, `swresample`) f
    To save time, add `-DVCPKG_HOST_TRIPLET=x64-windows-static` to the first command. Otherwise vcpkg builds Qt a
    second time, as a dynamic host tool.
 
-3. The unit tests are built for the Debug and Release build types, but not for the preset's default
-   (RelWithDebInfo). To build and run them:
+3. The unit tests (`SonoraPlayTest.exe`) are built together with the app. To run them:
 
    ```
-   cmake --preset x64-Release -DCMAKE_BUILD_TYPE=Release
-   cmake --build out\build\x64-Release
    ctest --test-dir out\build\x64-Release --output-on-failure
    ```
+
+   To build without the tests, configure with `cmake --preset x64-Release -DBUILD_TESTING=OFF`.
 
 4. To build the installer, pass the version to the Inno Setup compiler:
 

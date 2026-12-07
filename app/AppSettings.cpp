@@ -207,7 +207,6 @@ namespace AppSettings
             return parts.join(QLatin1Char(',')).toStdString();
         }
 
-#ifdef _WIN32
         constexpr const wchar_t* AutostartKeyPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
         wstring Widen(const string& text)
@@ -258,7 +257,6 @@ namespace AppSettings
             }
             return commandLine.substr(0, commandLine.find(L' '));
         }
-#endif
     }
 
     LatencyValues GetPresetValues(LatencyPreset preset) noexcept
@@ -394,12 +392,12 @@ namespace AppSettings
     {
         try
         {
-            AlsaAudio::OutputOptions options;
+            Audio::OutputOptions options;
 
             options.exclusive = IsExclusiveOutput(config);
             options.bufferMs = std::clamp(GetLatencyValues(config).deviceBufferMs, MinDeviceBufferMs, MaxDeviceBufferMs);
 
-            AlsaAudio::SetOutputOptions(options);
+            Audio::SetOutputOptions(options);
             spdlog::info("audio output: {} mode, device buffer {} ms", options.exclusive ? "exclusive" : "shared", options.bufferMs);
         }
         catch (const exception& e)
@@ -533,7 +531,6 @@ namespace AppSettings
         return TryGetString(config, "Language").value_or(string{});
     }
 
-#ifdef _WIN32
     wstring GetModulePath()
     {
         wstring path(MAX_PATH, L'\0');
@@ -696,5 +693,4 @@ namespace AppSettings
             spdlog::error("failed to maintain the autostart entry");
         }
     }
-#endif
 }

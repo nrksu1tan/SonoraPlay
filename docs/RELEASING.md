@@ -18,11 +18,9 @@ Nothing is built or uploaded by hand.
 |---|---|
 | `CMakeLists.txt` | `project(... VERSION X.Y.Z ...)`. Required, and checked by CI. |
 | `vcpkg.json` | `"version": "X.Y.Z"`. Only metadata, but keep it in sync. |
-| `app/*.rc` | `FILEVERSION`, `PRODUCTVERSION` and the `FileVersion`/`ProductVersion` strings, shown in the exe's Properties dialog |
-| `app/MainDlg.cpp` | The version in the About dialog |
 
-The last two rows go away once the resource file and the About dialog take the version from CMake
-(`PROJECT_VERSION`).
+The exe's version resource (`app/SonoraPlay.rc`), the About dialog and the update check take the version from
+CMake (`PROJECT_VERSION`, see `app/Version.h`).
 
 ## Cutting a release
 
@@ -103,7 +101,7 @@ To install an update from the app:
 |---|---|---|
 | `AppId` | `{19D286A2-4128-4B03-9748-726D295D8D17}` | Windows (upgrades, Apps & features). Never change it. |
 | `AppMutexName` | `SonoraPlay_AppMutex` (also `Global\SonoraPlay_AppMutex`) | Mutexes the app creates at startup. The installer uses them to detect and close a running app. |
-| `AutostartValueName` | `SonoraPlay` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | The app's "start with Windows" option (`MainDlg::GetAutoStartConfig`) |
+| `AutostartValueName` | `SonoraPlay` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | The app's "start with Windows" option (`AppSettings::GetAutostartName`) |
 | `AppUserModelID` | `SonoraPlay.SonoraPlay` | The AppUserModelID the app gives WinToast |
 | `ToastShortcutName` | `Sonora Play` | The per-user Start menu shortcut WinToast creates. Removed on uninstall. |
 | `FirewallRuleName` | `Sonora Play` | Inbound TCP and UDP rules for the exe on private and domain networks, removed on uninstall |
@@ -117,8 +115,8 @@ The installer and the exe aren't code-signed, so SmartScreen warns about them (s
 The workflow runs on `windows-latest`. It loads the MSVC environment with `vcvars64.bat` and clones vcpkg next to
 the repository at the `builtin-baseline` commit from `vcpkg.json`. It builds the dependencies with the
 `x64-windows-static-release` triplet, which is a release-only `x64-windows-static`, as both target and host triplet.
-This way Qt is built once. Then it configures the `x64-Release` preset with `CMAKE_BUILD_TYPE=Release` (the tests
-aren't built for RelWithDebInfo), builds, runs `ctest`, and checks with `dumpbin` that the exe only imports DLLs
+This way Qt is built once. Then it configures the `x64-Release` preset with `CMAKE_BUILD_TYPE=Release` instead of the preset's
+RelWithDebInfo, builds, runs `ctest`, and checks with `dumpbin` that the exe only imports DLLs
 that ship with Windows.
 
 The compiled dependencies are kept in a vcpkg binary cache: the `files` provider writes to a directory that

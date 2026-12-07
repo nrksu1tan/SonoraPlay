@@ -145,8 +145,6 @@ protected:
     void OnRequest(RtpEndpoint*, std::unique_ptr<RtpPacket>&& packet) override;
 
     // IMultimediaStateProvider implementation
-    bool GetServiceName(std::string& name, std::string& subName) const noexcept override;
-    void GetDesktopEntry(std::string& entry) const noexcept override;
     void PlayPause() noexcept override;
     void SkipNext() noexcept override;
     void SkipPrevious() noexcept override;
@@ -208,9 +206,7 @@ private:
     using ImageQueueItem = std::pair<QByteArray, std::string>;
     using ImageQueueItemPtr = std::unique_ptr<ImageQueueItem>;
     using TimePoint = std::chrono::steady_clock::time_point;
-#ifdef Q_OS_WIN
     class ToastActivationTarget;
-#endif
 
     QApplication* const                 m_app;
     const SharedPtr<IValueCollection>  	m_config;
@@ -222,15 +218,13 @@ private:
     std::mutex                          m_mtx;
     DacpID                              m_currentDacpID;
     std::map<uint64_t, DacpServicePtr>  m_mapDacpService;
-    ShairportQT::Condition              m_condDatachange;
+    SonoraPlay::Condition               m_condDatachange;
     std::list<ImageQueueItemPtr>        m_imageQueue;
     std::atomic_uint64_t                m_timePointShowAlbumArt{ 0 };
     std::atomic_int64_t                 m_timePointShowToastMessage{ 0 };    // steady_clock ticks, 0 = none pending
-#ifdef Q_OS_WIN    
     bool                                m_bUseWinToast{ false };
     std::atomic_uint64_t                m_fileImagePostFix{ 0 };
     std::shared_ptr<ToastActivationTarget> m_toastActivationTarget;
-#endif
     std::atomic_bool                    m_dialogClosed{ false };
     bool                                m_shutdownDone{ false };
     std::atomic_bool                    m_remoteControlAvailable{ false };
@@ -271,10 +265,10 @@ private:
     QPointer<QGroupBox>                 m_groupBoxTitleInfo;
     QPointer<QCheckBox>                 m_checkboxEnabledTitleInfo;
     QPointer<QLabel>                    m_imageAlbumArt;
-    QPixmap                             m_pixmapShairport;
+    QPixmap                             m_pixmapLogo;
     QRect                               m_rectAlbumArt;
     std::unique_ptr<QPixmap>            m_currentAlbumArt;
-    std::vector<unsigned char>          m_logoPng;          // PNG of m_pixmapShairport
+    std::vector<unsigned char>          m_logoPng;          // PNG of m_pixmapLogo
     std::vector<unsigned char>          m_currentArtPng;    // PNG of m_currentAlbumArt (encoded on the GUI thread)
 
     QPointer<QVBoxLayout>               m_albumArtLayout;
@@ -298,7 +292,7 @@ private:
 
     // MultimediaControl Group
     QPointer<QGroupBox>                 m_groupBoxMultimediaControl;
-    const QIcon                         m_iconShairportQt;
+    const QIcon                         m_iconApp;
     const QIcon                         m_iconPlay;
     const QIcon                         m_iconPause;
     QPointer<QPushButton>               m_buttonPreviousTrack;

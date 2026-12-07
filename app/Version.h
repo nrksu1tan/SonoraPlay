@@ -3,7 +3,7 @@
 
 //
 // The version of Sonora Play, used by the app (About dialog, update check) and by the Windows
-// version resource (ShairportQt.rc), so this file must stay plain #defines which the resource compiler understands.
+// version resource (SonoraPlay.rc), so this file must stay plain #defines which the resource compiler understands.
 //
 // CMake passes the version of project(SonoraPlay VERSION x.y.z) as the compile definitions SONORA_VERSION ("x.y.z"),
 // SONORA_VERSION_MAJOR, SONORA_VERSION_MINOR and SONORA_VERSION_PATCH; the values below are just the fallback.

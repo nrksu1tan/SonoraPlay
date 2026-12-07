@@ -63,6 +63,12 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
+      "name": "arm64-Debug",
+      "displayName": "arm64 Debug",
+      "inherits": "arm64-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
       "name": "arm64-Release",
       "displayName": "arm64 Release",
       "inherits": "arm64-base",

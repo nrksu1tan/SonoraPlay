@@ -12,7 +12,6 @@
 
 #include "AppInfo.h"
 
-#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -22,7 +21,6 @@
 #include <windows.h>
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
-#endif
 
 using namespace std;
 using namespace std::chrono_literals;
@@ -150,14 +148,12 @@ void UpdateChecker::Stop() noexcept
             const lock_guard<mutex> guard(m_mtx);
             m_stop = true;
 
-#ifdef _WIN32
             if (m_request)
             {
                 // cancels a request which is in progress (its WinHTTP calls fail right away)
                 ::WinHttpCloseHandle(static_cast<HINTERNET>(m_request));
                 m_request = nullptr;
             }
-#endif
             m_cv.notify_all();
         }
         if (m_thread.joinable())
@@ -386,8 +382,6 @@ void UpdateChecker::SetLatestRelease(Result& result, string tag, const string& u
     spdlog::info("update check: latest release {}, this is {}", result.latestVersion, m_currentVersion);
 }
 
-#ifdef _WIN32
-
 bool UpdateChecker::Fetch(const wchar_t* host, const wchar_t* path, const wchar_t* headers, bool followRedirects,
     string& body, unsigned long& httpStatus, string& location)
 {
@@ -544,12 +538,3 @@ bool UpdateChecker::Fetch(const wchar_t* host, const wchar_t* path, const wchar_
     return true;
 }
 
-#else
-
-bool UpdateChecker::Fetch(const wchar_t*, const wchar_t*, const wchar_t*, bool, string&, unsigned long&, string&)
-{
-    // not implemented on this platform
-    return false;
-}
-
-#endif

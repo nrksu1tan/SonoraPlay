@@ -34,10 +34,8 @@ namespace sockpp
 	class sock_address;
 }
 
-#ifdef _WIN32
 #pragma comment(lib, "sockpp-static.lib")
 #pragma comment(lib, "ws2_32.lib")
-#endif
 
 class RtpPacket
 {

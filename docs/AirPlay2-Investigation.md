@@ -1,5 +1,9 @@
 # Investigation: AirPlay 2 support (issue #33), while keeping AirPlay 1
 
+> This is the original plan, written for ShairportQt before Sonora Play continued it. It's kept for its history:
+> parts of it (Linux, Debian packaging, file names) no longer apply. [AirPlay2.md](AirPlay2.md) describes the
+> receiver as it is now.
+
 ## 1. What the issue is actually asking for
 
 Issue #33 ("AirPlay 2") comes from Shairport4w#24: **when the iPhone gets a phone call, it disconnects from Shairport.**
@@ -78,7 +82,7 @@ the time goes.
   (playfair) carries legal and licensing risk.
   *Update:* a real iPhone hangs up after the pairing unless bit 14 is advertised and `/fp-setup` is answered.
   The handshake is now answered with shairport-sync's fixed replies (no FairPlay decryption, no playfair),
-  see `doc/AirPlay2.md`.
+  see [AirPlay2.md](AirPlay2.md).
 - Keep the password (Digest auth) feature working for AP1. For AP2, a password means switching to the
   password-based pair-setup path (`X-Apple-HKP: 3`), with the password as the SRP secret. **+3–5 days.**
 

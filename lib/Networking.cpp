@@ -1,17 +1,7 @@
 
-#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2ipdef.h>
 #include <ws2tcpip.h>
-#else
-#include <sys/socket.h>
-#include <sys/select.h>
-#include <netinet/in.h>
-#include <netdb.h>
-#include <unistd.h>
-#include <cstring>
-#endif
-#include <fcntl.h>
 #include <exception>
 #include <stdexcept>
 #include <assert.h>
@@ -25,7 +15,6 @@ namespace Networking
 {
 	void Init()
 	{
-#ifdef _WIN32
 		WSADATA wsaData{};
 
 		// Initialize Winsock
@@ -35,7 +24,6 @@ namespace Networking
 		{
 			throw runtime_error("WSAStartup failed");
 		}
-#endif
 	}
 
     int CreateSocket(bool stream /*= true*/, bool bV4 /*= true*/) noexcept
@@ -45,17 +33,10 @@ namespace Networking
 
     void DestroySocket(int sd) noexcept
     {
-    #ifdef _WIN32
         if (0 != ::closesocket(sd))
         {
             assert(false);
         }
-    #else
-        if (0 != ::close(sd))
-        {
-            assert(false);
-        }
-    #endif
     }
 
     bool SetSocketBlockingEnabled(int sd, bool blocking) noexcept
@@ -64,19 +45,8 @@ namespace Networking
         {
             return false;
         }
-#ifdef _WIN32
         unsigned long mode = blocking ? 0 : 1;
         return ::ioctlsocket(sd, FIONBIO, &mode) == 0;
-#else
-        int flags = ::fcntl(sd, F_GETFL, 0);
-
-        if (flags == -1)
-        {
-            return false;
-        }
-        flags = blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
-        return ::fcntl(sd, F_SETFL, flags) == 0;
-#endif
     }
 
     int WaitForIncomingData(int sd, unsigned int ms /*= 0xffffffff*/) noexcept
@@ -100,11 +70,7 @@ namespace Networking
     int Read(int sd, unsigned char* buffer, unsigned int size) noexcept
     {
         return ::recv(sd,
-#ifdef _WIN32
             (char*)buffer, static_cast<int>(size),
-#else
-            buffer, size,
-#endif
             0);
     }
 

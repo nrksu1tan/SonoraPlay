@@ -32,7 +32,7 @@ namespace AirPlay2
     // Very small passive PTP slave: listens for Sync/Follow_Up messages of the
     // sender's (grandmaster) clock on the UDP ports 319/320 and estimates the offset
     // between the network clock and our local monotonic clock.
-    // Binding the ports may fail (e.g. privileged ports on Linux, or another PTP daemon running).
+    // Binding the ports may fail (e.g. another PTP service is running).
     // In this case the clock is "not available" and callers have to fall back.
     //
     // Without delay requests the estimate is the offset minus the smallest one-way delay of the

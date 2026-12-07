@@ -226,7 +226,7 @@ namespace AirPlay2
                 return true;
             }
             // we don't keep a list of paired controllers, therefore the controller's signature
-            // can't be checked against a long-term public key (see doc/AirPlay2-OptionalFeatures.md)
+            // can't be checked against a long-term public key (see docs/AirPlay2-OptionalFeatures.md)
             // the connection stays unencrypted, the transient pair-setup follows (like shairport-sync)
             Tlv8 tlv;
             tlv.Add(TlvType::State, 4);
@@ -307,7 +307,7 @@ namespace AirPlay2
         tlv.Add(TlvType::State, 6);
         tlv.Add(TlvType::EncryptedData, accessoryEncrypted);
 
-        // the controller isn't persisted (see doc/AirPlay2-OptionalFeatures.md)
+        // the controller isn't persisted (see docs/AirPlay2-OptionalFeatures.md)
         spdlog::info("AirPlay2: full pair-setup completed with controller {}", string(controllerId->begin(), controllerId->end()));
         return tlv.Encode();
     }

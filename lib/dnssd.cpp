@@ -7,14 +7,8 @@
 #include "Networking.h"
 #include <set>
 
-
-#ifdef _WIN32
 #include <windns.h>
 #pragma comment(lib, "dnsapi.lib")
-#else
-// LoadLibrary for Unix -> dlXXXX
-#include <dlfcn.h>
-#endif
 
 #define RAOP_TXTVERS "1"
 #define RAOP_CH "2"             // Audio channels: 2
@@ -34,8 +28,6 @@
 
 using namespace std;
 using namespace string_literals;
-
-#ifdef _WIN32
 
 static void TXTRecordSetValue(list<wstring>& records, vector<const wchar_t*>& keys, vector<const wchar_t*>& values,
     const char* key, uint8_t, const char* value)
@@ -460,8 +452,6 @@ static VOID WINAPI MyDnsServiceResolveComplete(DWORD status, PVOID context, PDNS
     }
 }
 
-#endif // _WIN32
-
 class DnsSD::Descriptor
 {
 private:
@@ -541,15 +531,6 @@ private:
                                                     TXTRecordRef     *txtRecord
                                                 );
 
-#ifndef _WIN32
-    typedef void* HMODULE;
-
-    static void* GetProcAddress(HMODULE module, const char* name)
-    {
-        return dlsym((void*)module, name);
-    }
-#endif
-
 public:
     Descriptor()
     {
@@ -573,7 +554,6 @@ public:
         {
             return true;
         }
-#ifdef _WIN32
         m_module = LoadLibraryA("dnssd.dll");
 
         if (!m_module)
@@ -581,14 +561,6 @@ public:
             // Apple Bonjour is optional on Win32
             return false;
         }
-#else
-	    m_module = dlopen("libdns_sd.so", RTLD_LAZY);
-
-        if (!m_module)
-        {
-            m_module = dlopen("libdns_sd.so.1", RTLD_LAZY);
-        }
-#endif   
 
         if (!m_module)
         {
@@ -627,17 +599,10 @@ public:
 
         if (module)
         {
-#ifdef _WIN32
             if (!FreeLibrary(module))
             {
                 assert(false);
             }
-#else
-            if (0 != dlclose(module))
-            {
-                assert(false);
-            }
-#endif   
         }
     }
 
@@ -660,9 +625,7 @@ public:
 
 DnsSD::DnsSD(bool forceNative)
     : m_descriptor{ make_unique<Descriptor>() }
-#ifdef _WIN32    
     , m_forceNative{ forceNative || !m_descriptor->IsValid() }
-#endif
 {
 }
 
@@ -736,7 +699,6 @@ DnsHandlePtr DnsSD::CreateAirPlayService(const SharedPtr<IValueCollection>& conf
 
 DnsHandlePtr DnsSD::RegisterService(const wstring& name, const wstring& regType, uint16_t port, const TxtRecords& txtRecords)
 {
-#ifdef _WIN32
     if (m_forceNative)
     {
         // use native DnsSD
@@ -752,7 +714,6 @@ DnsHandlePtr DnsSD::RegisterService(const wstring& name, const wstring& regType,
     
         return make_shared<DnsSDHandle>(this, new DnsRegisterServiceContext(serviceName, port, keys, values));
     }
-#endif
 
     TXTRecordRef txtRecord;
 
@@ -798,14 +759,12 @@ DnsHandlePtr DnsSD::BrowseForService(const char* strRegType, IDnsSDEvents* cb)
 {
     assert(cb);
 
-#ifdef _WIN32  
     if (m_forceNative)
     {
         // use native DnsSD
         wstring queryName = CA2WEX(string(strRegType)) + L".local"s;
         return make_shared<DnsSDHandle>(this, new DnsBrowseServiceContext(cb, move(queryName)));
     }
-#endif
     DNSServiceRef sdRef = nullptr;
 
     const auto error = m_descriptor->m_funcDNSServiceBrowse(&sdRef, 0, 0, strRegType, NULL, MyDNSServiceBrowseReply, cb);
@@ -836,7 +795,6 @@ static void DNSSD_API MyDNSServiceResolveReply
 DnsHandlePtr DnsSD::ResolveService(uint32_t interfaceIndex,
     const string& strService, const string& strRegType, const string& strReplyDomain, IDnsSDEvents* cb)
 {
-#ifdef _WIN32  
     if (m_forceNative)
     {
         // use native DnsSD
@@ -858,7 +816,6 @@ DnsHandlePtr DnsSD::ResolveService(uint32_t interfaceIndex,
         wstring queryName = CA2WEX(strService + "."s + strRegType + domain);
         return make_shared<DnsSDHandle>(this, new DnsResolveServiceContext(cb, move(queryName), interfaceIndex));
     }
-#endif    
     DNSServiceRef sdRef = nullptr;
 
     const auto error = m_descriptor->m_funcDNSServiceResolve(&sdRef, 0, interfaceIndex, strService.c_str()
@@ -870,18 +827,15 @@ DnsHandlePtr DnsSD::ResolveService(uint32_t interfaceIndex,
 
 bool DnsSD::UsesAppleBonjour() const noexcept
 {
-#ifdef _WIN32
     if (m_forceNative)
     {
         return false;
     }
-#endif
     return m_descriptor->IsValid();
 }
 
 bool DnsSD::SetForceNative(bool forceNative) noexcept
 {
-#ifdef _WIN32    
     if (m_forceNative.load() != forceNative)
     {
         m_forceNative = forceNative;
@@ -908,7 +862,6 @@ bool DnsSD::SetForceNative(bool forceNative) noexcept
             return false;
         }
     }
-#endif
     return true;
 }
 
@@ -996,11 +949,9 @@ DnsSDHandle::~DnsSDHandle()
         }
         else
         {
-#ifdef _WIN32
             DnsServiceContext* context = (DnsServiceContext*)m_handle;
             assert(context);
             context->Destroy();
-#endif           
         }
     }
 }

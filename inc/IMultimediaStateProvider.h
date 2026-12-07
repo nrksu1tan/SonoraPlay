@@ -6,8 +6,6 @@
 class IMultimediaStateProvider
 {
 public:
-    virtual bool GetServiceName(std::string& name, std::string& subName) const noexcept = 0;
-    virtual void GetDesktopEntry(std::string& entry) const noexcept = 0;
     virtual void PlayPause() noexcept = 0;
     virtual void SkipNext() noexcept = 0;
     virtual void SkipPrevious() noexcept = 0;

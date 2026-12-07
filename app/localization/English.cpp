@@ -21,14 +21,10 @@ namespace Localization::English
 			return "Close"s;
 
 		case StringID::BONJOUR_INSTALL:
-#ifdef _WIN32
 			return R"(<p>Please install Bonjour for Windows from here:</p>
                       <p><a href="https://support.apple.com/kb/DL999">https://support.apple.com/kb/DL999</a></p>)"s;
-#else
-			return "Please install avahi-daemon and libavahi-compat-libdnssd-dev"s;
-#endif
 		case StringID::TROUBLE_SHOOT_RAOP_SERVICE:
-			return "The AirPlay service could not be started.\nPlease enable your Bonjour/Avahi-Service."s;
+			return "The AirPlay service could not be started.\nPlease enable your Bonjour service."s;
 
 		case StringID::RECONFIG_RAOP_SERVICE:
 			return "The current stream will be interrupted to apply the new settings."s;
@@ -136,11 +132,7 @@ namespace Localization::English
 			return "Disable media controls"s;
 
 		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
-#ifdef _WIN32
 			return "Show in the Windows media overlay (SMTC)"s;
-#else
-			return "System Integrated Media Control (MPRIS)"s;
-#endif
 		case StringID::LABEL_DEFAULT_DEVICE:
 			return "Windows default device"s;
 

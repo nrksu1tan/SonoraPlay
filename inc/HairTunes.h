@@ -98,7 +98,7 @@ private:
     std::unique_ptr<std::thread>            m_queueThread;
 
     std::mutex                              m_mtxQueue;
-    ShairportQT::Condition                  m_condQueue;
+    SonoraPlay::Condition                   m_condQueue;
     std::atomic_bool                        m_stopThread;
     std::atomic_bool                        m_stopResend{ false };
     // 0: no FLUSH in progress, FLUSH_ALL: discard everything, otherwise 0x10000 | first sequence number to keep
@@ -117,7 +117,7 @@ private:
     std::list<ResendRequestPtr>             m_queueResend;
     std::list<ResendRequestPtr>             m_ringResend;
     std::mutex                              m_mtxResend;
-    ShairportQT::Condition                  m_condResend;
+    SonoraPlay::Condition                   m_condResend;
     std::unique_ptr<std::thread>            m_threadsResend[2];
 
     const size_t                            m_lowLevelQueue;

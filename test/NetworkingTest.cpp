@@ -35,7 +35,6 @@ TEST(NetworkingTest, CanSetToNonBlockingAndBack)
 
 TEST(NetworkingTest, CanWaitForIncomingData)
 {
-#ifdef _WIN32
 	EXPECT_NO_THROW(Networking::Init());
 
 	const int sd = Networking::CreateSocket();
@@ -55,5 +54,4 @@ TEST(NetworkingTest, CanWaitForIncomingData)
 	EXPECT_LT(abs(500ll - diffMS), 50ll);
 
 	Networking::DestroySocket(sd);
-#endif
 }

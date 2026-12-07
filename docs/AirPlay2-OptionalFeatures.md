@@ -3,7 +3,7 @@
 This is a backlog of everything that could be added on top of the minimal AirPlay 2 receiver described in
 [AirPlay2.md](AirPlay2.md), with an implementation sketch for each item. The estimates are rough person-week ranges for
 one developer who already knows this code base. "Reference" points to open-source implementations worth reading.
-Note that shairport-sync and UxPlay are GPL, the same license family as ShairportQt.
+Note that shairport-sync and UxPlay are GPL, the same license family as Sonora Play.
 
 | # | Feature | Value | Effort |
 |---|---------|-------|--------|
@@ -28,21 +28,17 @@ Note that shairport-sync and UxPlay are GPL, the same license family as Shairpor
 ## PTP timing
 
 **Today:** `PtpClock` binds UDP 319/320 and passively listens for Sync/Follow_Up messages from the sender (the
-grandmaster). It estimates `offset = networkTime − localTime` with a min-filter. If the ports can't be bound (they are
-privileged on Linux, or another PTP daemon such as `nqptp` uses them), playback starts at the time of the anchor
-request ("local timing"). This is fine for a single speaker, but it isn't sample-synchronized with other speakers or video.
+grandmaster). It estimates `offset = networkTime − localTime` with a min-filter. If the ports can't be bound (for
+example because another PTP service uses them), playback starts at the time of the anchor request ("local timing").
+This is fine for a single speaker, but it isn't sample-synchronized with other speakers or video.
 
 **How to improve:**
-1. *Privileges:* document/automate `setcap cap_net_bind_service=+ep` (Debian `postinst`), or ship a systemd socket unit.
-   On Windows no privileges are needed, but the firewall must allow UDP 319/320.
-2. *Coexistence with nqptp:* if binding fails, try to attach to a running `nqptp` (shairport-sync's daemon). It publishes
-   the master clock in the shared-memory segment `/nqptp` (struct `shm_structure`, version-checked) and accepts control
-   messages on UDP 9000 (`"<shm name> T <ip list>"` to set the timing peers). That gives exact timing without ports.
-3. *Active participation:* some senders only send Sync messages to peers that are listed in the `timingPeerInfo` / SETPEERS
+1. *Firewall:* binding the ports needs no privileges on Windows, but the firewall must allow UDP 319/320.
+2. *Active participation:* some senders only send Sync messages to peers that are listed in the `timingPeerInfo` / SETPEERS
    address list, or after a Delay_Req. Implement Delay_Req/Delay_Resp (end-to-end delay mechanism) and Announce
    handling with the Best Master Clock algorithm. The sender then measures the path delay correctly. Reference:
    `nqptp` (GPL-2), `linuxptp`.
-4. Feed SETPEERS (see multi-room) into the PTP peer filter, so only Sync messages from group members are used.
+3. Feed SETPEERS (see multi-room) into the PTP peer filter, so only Sync messages from group members are used.
 
 Tests: replay captured PTP packets (pcap → unit test), and check the offset filter with a simulated drift and jitter.
 
@@ -55,7 +51,7 @@ multi-room accuracy degrade slowly, though.
 
 **How to improve:**
 - Measure the error periodically: `expectedPlayTime(frame) = anchorLocal + (rtp − anchorRtp)/rate` versus the real output
-  position (pipe fill level + device latency; `snd_pcm_delay` on ALSA, `IAudioClock::GetPosition` on WASAPI).
+  position (pipe fill level + device latency, `IAudioClock::GetPosition` on WASAPI).
 - Correct small errors by inserting or dropping single frames (simplest, shairport-sync's "basic" mode). Use
   `swr_set_compensation()` in the existing `SwrContext` for inaudible soft resampling (FFmpeg is already linked).
   Resync hard when the error is above ~50 ms.
@@ -116,13 +112,13 @@ Advertised `supportedFormats` are limited to what's decoded.
 - *Opus* (`0x1B000000` SSRC, 48 kHz): FFmpeg `libopus`/native `opus` decoder. Map the SSRC and advertise the
   bit in `supportedFormats`.
 - *Hi-res output:* lift the 44.1 kHz/16 bit limit of the output pipe (the WAV header in the `BlobStream` already
-  carries the format; ALSA/WASAPI playback must honour it) to play 48 kHz/24 bit natively without resampling.
+  carries the format; the WASAPI playback must honour it) to play 48 kHz/24 bit natively without resampling.
 - Advertise new formats in `GET /info` → `supportedFormats` and in `AudioFormatFromAirPlayFormat`.
 
 ## Remote control
 
 **Today:** remote control uses DACP (AirPlay 1 style). The `DACP-ID`/`Active-Remote` headers are forwarded to
-the existing DACP browser, so play/pause/next/volume from the UI, SMTC and MPRIS still work. Recent iOS versions don't
+the existing DACP browser, so play/pause/next/volume from the UI and SMTC still work. Recent iOS versions don't
 always advertise `_dacp._tcp` for AP2 sessions, though. The AP2 event channel (SETUP phase 1 `eventPort`) is accepted and
 drained, but we never send anything on it.
 
@@ -148,12 +144,12 @@ Benefit: richer metadata (e.g. duration and playback rate without polling) and f
 
 ## Multi-room
 
-**Today:** each ShairportQt instance plays on its own. With working PTP, two instances (or ShairportQt + HomePod) are
+**Today:** each Sonora Play instance plays on its own. With working PTP, two instances (or Sonora Play + HomePod) are
 roughly in sync because both play at the anchor time, but group handling is ignored.
 
 **How to add:**
-- `SETPEERS`/`SETPEERSX`: parse the address list (and in SETPEERSX the clock IDs), restrict PTP to these peers and pass
-  them to nqptp if it's used. Currently we answer 200 and ignore the body.
+- `SETPEERS`/`SETPEERSX`: parse the address list (and in SETPEERSX the clock IDs) and restrict PTP to these peers.
+  Currently we answer 200 and ignore the body.
 - `gid`/`gcgl`/`igl` TXT and `/info` fields: keep the group UUID from SETUP (`groupUUID`) and report it, so the sender
   shows the device as part of the group. Handle `isMultiSelectAirPlay` / group leader changes.
 - Device latency reporting: advertise the real output latency in SETUP response streams `audioLatency`/`latencyMin` so
@@ -210,11 +206,9 @@ Effort is dominated by the video pipeline and by the FairPlay question. Check th
 
 ## Packaging and testing
 
-- Debian: runtime deps are in `debian/control`. A `postinst` could run `setcap cap_net_bind_service=+ep` for PTP.
-- Flatpak/AppImage: bundle FFmpeg or use the runtime's FFmpeg extension.
 - Interop matrix to test before removing the "experimental" label: iOS 16/17/18 (Music, Spotify, YouTube, Podcasts),
   macOS (Music, system audio output), Apple TV/HomePod groups, phone call interruption (the original issue #33),
   Siri announcements, switching back and forth between AirPlay 1 and 2 senders, and long sessions (drift).
 - Automated: extend the manual harness `AirPlay2.DISABLED_ServeForManualTesting` with the scripted client
-  `test/tools/ap2_client.py` and run it in CI with a fake ALSA device
-  (`snd-dummy` / `pcm.null`).
+  `test/tools/ap2_client.py` and run it in CI. The CI runners have no sound device, so the receiver needs to run
+  without an audio output there.

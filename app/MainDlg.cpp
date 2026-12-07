@@ -36,14 +36,11 @@
 #include <algorithm>
 #include <cstring>
 
-#ifdef Q_OS_WIN
 #include <wintoastlib.h>
-#endif
 
 using namespace std;
 using namespace literals;
 
-#ifdef Q_OS_WIN
 using namespace WinToastLib;
 
 // Lets a toast notification (activated on a WinRT thread) safely reach the dialog,
@@ -106,7 +103,6 @@ private:
     mutex       m_mtx;
     MainDlg*    m_dlg;
 };
-#endif
 
 namespace
 {
@@ -183,7 +179,7 @@ MainDlg::MainDlg(QApplication* app,
     , m_startInBackground{ startInBackground }
     , m_dnsSD{ MakeShared<DnsSD>(VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(config).value_or(false)) }
     , m_saveConfig{ std::move(saveConfig) }
-    , m_iconShairportQt{ ":/ShairportQt.ico" }
+    , m_iconApp{ ":/SonoraPlay.ico" }
     , m_iconPlay{ ":/play.png" }
     , m_iconPause{ ":/pause.png" }
     , m_multimediaStateReceiver { std::move(multimediaStateReceiver) }
@@ -300,7 +296,7 @@ MainDlg::MainDlg(QApplication* app,
         const QSize rectClient = surface.size();
         m_rectAlbumArt = QRect(3, 3, rectClient.width() - 11, rectClient.height() - 12);
 
-        const QPixmap pm(":/ShairportQt.png");
+        const QPixmap pm(":/SonoraPlay.png");
         QPainter painter(&surface);
 
         painter.setRenderHint(QPainter::RenderHint::Antialiasing);
@@ -308,8 +304,8 @@ MainDlg::MainDlg(QApplication* app,
         painter.drawRoundedRect(m_rectAlbumArt, 8, 8);
         painter.drawPixmap(m_rectAlbumArt, pm.scaled(m_rectAlbumArt.width(), m_rectAlbumArt.height()));
         painter.end();
-        m_pixmapShairport = QPixmap::fromImage(surface);
-        m_logoPng = EncodePng(m_pixmapShairport);
+        m_pixmapLogo = QPixmap::fromImage(surface);
+        m_logoPng = EncodePng(m_pixmapLogo);
     }
     m_currentVolume = VariantValue::Key("Volume").Get<int64_t>(m_config);
 
@@ -339,11 +335,9 @@ MainDlg::MainDlg(QApplication* app,
     connect(m_app, &QGuiApplication::commitDataRequest, this, [this](QSessionManager&) { PersistSettings(); });
 #endif
 
-#ifdef Q_OS_WIN
     m_toastActivationTarget = make_shared<ToastActivationTarget>(this);
-#endif
 
-    setWindowIcon(QIcon(":/ShairportQt.png"));
+    setWindowIcon(QIcon(":/SonoraPlay.png"));
     setWindowTitle(m_strConfigName.empty() ? ToQString(AppInfo::Name) :
         ToQString(AppInfo::Name) + QStringLiteral(" (") + QString::fromStdString(m_strConfigName) + QStringLiteral(")"));
 
@@ -481,12 +475,10 @@ void MainDlg::Shutdown() noexcept
     // no more keyboard hook callbacks into this object
     m_handleKeyboardHook.reset();
 
-#ifdef Q_OS_WIN
     if (m_toastActivationTarget)
     {
         m_toastActivationTarget->Detach();
     }
-#endif
 
     if (m_systemTray)
     {
@@ -902,11 +894,7 @@ void MainDlg::CreateMenuBar()
     const auto strQuit = GetString(StringID::MENU_QUIT);
     const auto strMinimize = GetString(StringID::MENU_MINIMIZE);
 
-#ifdef Q_OS_WIN
     const QKeySequence quitShortcutSequence(QKeySequence::StandardKey::Close);
-#else
-    const QKeySequence quitShortcutSequence(QKeySequence::StandardKey::Quit);
-#endif
     fileMenu->addAction(QIcon(QString::fromStdString(":/minimize"s + m_shade + "-16.ico"s)), strMinimize, this, &MainDlg::Minimize);
     fileMenu->addAction(QIcon(QString::fromStdString(":/exit"s + m_shade + "-16.ico"s)), strQuit, this, &MainDlg::OnQuit, quitShortcutSequence);
 
@@ -1033,7 +1021,7 @@ void MainDlg::WidgetCreateTitleInfoGroup()
             }
             else
             {
-                m_imageAlbumArt->setPixmap(m_pixmapShairport);
+                m_imageAlbumArt->setPixmap(m_pixmapLogo);
             }
             m_albumArtLayout->insertWidget(1, m_imageAlbumArt);
         }
@@ -1216,7 +1204,6 @@ void MainDlg::ConfigureSystemTray()
         if (!m_systemTray)
         {
             QPointer<QMenu> trayIconMenu = new QMenu(GetString(StringID::MENU_FILE), this);
-#ifdef Q_OS_WIN
             if (WinToast::isCompatible() && VariantValue::Key("UseWinToast").TryGet<bool>(m_config).value_or(true))
             {
                 WinToast::instance()->setAppName(AppInfo::NameW);
@@ -1280,7 +1267,6 @@ void MainDlg::ConfigureSystemTray()
                 {
                     m_timepointTrayContextMenuClosed = chrono::steady_clock::now();
                 });
-#endif
 
             trayIconMenu->addAction(GetString(StringID::MENU_SHOW_APP_WINDOW), [this]()
                 {
@@ -1311,7 +1297,7 @@ void MainDlg::ConfigureSystemTray()
 
             m_systemTray = new QSystemTrayIcon(this);
             m_systemTray->setContextMenu(trayIconMenu);
-            m_systemTray->setIcon(m_iconShairportQt);
+            m_systemTray->setIcon(m_iconApp);
             m_systemTray->setToolTip(ToQString(AppInfo::Name));
             trayIconMenu->setDefaultAction(trayIconMenu->actions().at(0));
 
@@ -1333,7 +1319,6 @@ void MainDlg::ConfigureSystemTray()
                     // a "Trigger" toggles between "hidden" and "showing" state
                     if (reason == QSystemTrayIcon::Trigger)
                     {
-#ifdef Q_OS_WIN
                         const auto diff = chrono::steady_clock::now() - m_timepointTrayContextMenuClosed;
 
                         // Windows bug: dismissing the Tray-Context menu leads to a "QSystemTrayIcon::Trigger" (which is wrong).
@@ -1344,7 +1329,6 @@ void MainDlg::ConfigureSystemTray()
                             // that is *not* a valid "Trigger"
                             return;
                         }
-#endif
                         if (!m_isHidden)
                         {
                             // hide the main dialog
@@ -1975,11 +1959,7 @@ bool MainDlg::IsRemoteControlAvailable() const
 // true, if Windows routes the media keys to us via the SystemMediaTransportControls
 bool MainDlg::IsSystemMediaControlActive() const noexcept
 {
-#ifdef Q_OS_WIN
     return m_multimediaStateReceiver && m_multimediaStateReceiver->IsActive();
-#else
-    return false;
-#endif
 }
 
 // a sender is connected (AirPlay 1 or 2)
@@ -2075,12 +2055,10 @@ void MainDlg::OnUpdateTray()
             if ((!m_strCurrentTrack.isEmpty() || !m_strCurrentArtist.isEmpty()) &&
                 (m_strCurrentTrack != m_strCurrentTrackInTray || m_strCurrentArtist != m_strCurrentArtistInTray))
             {
-#ifdef Q_OS_WIN
                 if (m_bUseWinToast)
                 {
                     WinToast::instance()->clear();
                 }
-#endif
                 m_strCurrentTrackInTray = m_strCurrentTrack;
                 m_strCurrentArtistInTray = m_strCurrentArtist;
 
@@ -2174,9 +2152,8 @@ void MainDlg::OnShowToastMessage()
             }
             else
             {
-                ico = m_iconShairportQt;
+                ico = m_iconApp;
             }
-#ifdef Q_OS_WIN
             if (m_bUseWinToast)
             {
                 // Note: the handler is owned by WinToast and may outlive this dialog,
@@ -2309,10 +2286,6 @@ void MainDlg::OnShowToastMessage()
                 m_trayMessageUrl.clear();
                 m_systemTray->showMessage(m_strCurrentArtistInTray, m_strCurrentTrackInTray, ico);
             }
-#else
-            m_trayMessageUrl.clear();
-            m_systemTray->showMessage(m_strCurrentArtistInTray, m_strCurrentTrackInTray, ico);
-#endif            
         }
     }
     m_multimediaStateReceiver->OnUpdateTrackInfo();
@@ -2358,7 +2331,7 @@ void MainDlg::OnShowAdArt()
 
         if (m_imageAlbumArt)
         {
-            m_imageAlbumArt->setPixmap(m_pixmapShairport);
+            m_imageAlbumArt->setPixmap(m_pixmapLogo);
         }
         m_currentAlbumArt.reset();
         UpdateAlbumArtCache();
@@ -2410,7 +2383,7 @@ void MainDlg::OnAlbumArt()
         {
             if (m_imageAlbumArt)
             {
-                m_imageAlbumArt->setPixmap(m_pixmapShairport);
+                m_imageAlbumArt->setPixmap(m_pixmapLogo);
             }
             m_currentAlbumArt.reset();
             UpdateAlbumArtCache();
@@ -2615,7 +2588,6 @@ bool MainDlg::nativeEvent(const QByteArray& eventType, void* message, qintptr* r
 bool MainDlg::nativeEvent(const QByteArray& eventType, void* message, long* result)
 #endif
 {
-#ifdef Q_OS_WIN
     if (message && eventType == "windows_generic_MSG")
     {
         const MSG* msg = static_cast<const MSG*>(message);
@@ -2628,7 +2600,6 @@ bool MainDlg::nativeEvent(const QByteArray& eventType, void* message, long* resu
             PersistSettings();
         }
     }
-#endif
     // let Qt handle the message as well
     return QWidget::nativeEvent(eventType, message, result);
 }
@@ -2717,15 +2688,9 @@ void MainDlg::Minimize()
 {
     setWindowState(Qt::WindowMinimized);
 
-    // only hide Window, if we do have a tray icon (or MPRIS on Linux)
+    // only hide Window, if we do have a tray icon
     // otherwise we won't be able to restore the Window again
-    if (QSystemTrayIcon::isSystemTrayAvailable() &&
-            (VariantValue::Key("TrayIcon").TryGet<bool>(m_config).value_or(true)
- #ifdef Q_OS_UNIX
-             || VariantValue::Key("SystemIntegratedMultimediaControl").TryGet<bool>(m_config).value_or(true)
- #endif
-            )
-       )
+    if (QSystemTrayIcon::isSystemTrayAvailable() && VariantValue::Key("TrayIcon").TryGet<bool>(m_config).value_or(true))
     {
         auto asyncHideWindow = async(launch::async, [this]() -> void
         {
@@ -2865,31 +2830,6 @@ bool MainDlg::OnKeyPressed(KeyboardHook::Key key) noexcept
     {
     }
     return false;
-}
-
-bool MainDlg::GetServiceName(std::string& name, std::string& subName) const noexcept
-{
-    try
-    {
-        name    = "SonoraPlay"s;
-        subName = EncodeToHex(VariantValue::Key("HWaddress").Get<vector<uint8_t>>(m_config));
-        return true;
-    }
-    catch(...)
-    {
-    }
-    return false;
-}
-
-void MainDlg::GetDesktopEntry(std::string& entry) const noexcept
-{
-    try
-    {
-        entry = "org.shairport.ShairportQt"s;
-    }
-    catch(...)
-    {
-    }
 }
 
 void MainDlg::PlayPause() noexcept 
@@ -3072,7 +3012,7 @@ void MainDlg::OnAbout()
 
     QPointer<QLabel> labelPixmap = new QLabel;
 
-    QPixmap pixmap(":/ShairportQt.ico");
+    QPixmap pixmap(":/SonoraPlay.ico");
     labelPixmap->setPixmap(pixmap.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
 
     const QString repositoryUrl = ToQString(AppInfo::RepositoryUrl);
@@ -3147,10 +3087,8 @@ void MainDlg::OnChangeAirport()
     const auto keepSticky       = VariantValue::Key("KeepSticky").TryGet<bool>(m_config).value_or(false);
     const auto trayIcon         = VariantValue::Key("TrayIcon").TryGet<bool>(m_config).value_or(true);
 
-#ifdef Q_OS_WIN
     const wstring autostartName = AppSettings::GetAutostartName(m_strConfigName);
     const bool autostart = AppSettings::IsAutostartEnabled(autostartName);
-#endif
 
     QPointer<QDialog> dlg = new QDialog(this);
 
@@ -3195,11 +3133,9 @@ void MainDlg::OnChangeAirport()
     formLayout->addWidget(keepStickyOption);
     keepStickyOption->setCheckState(keepSticky ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
 
-#ifdef Q_OS_WIN
     QPointer<QCheckBox> autoStartOption = new QCheckBox(GetString(StringID::OPTION_AUTOSTART));
     formLayout->addWidget(autoStartOption);
     autoStartOption->setCheckState(autostart ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
-#endif
 
     editNameAirport->setText(apName.c_str());
     editPasswordAirport->setText(password.c_str());
@@ -3286,7 +3222,6 @@ void MainDlg::OnChangeAirport()
             VariantValue::Key("StartMinimized").Set(m_config, newStartMinimized);
         }
 
-#ifdef Q_OS_WIN
         const auto newAutostart = autoStartOption->checkState() == Qt::CheckState::Checked;
 
         if (newAutostart != autostart)
@@ -3318,7 +3253,6 @@ void MainDlg::OnChangeAirport()
                 ShowMessageBox(m_config, StringID::AUTOSTART_FAILED, this, MsgBoxType::Warning);
             }
         }
-#endif
 
         if (newApName != apName || newPassword != password || newHasPassword != hasPassword)
         {
@@ -3358,9 +3292,7 @@ void MainDlg::OnOptions()
     const bool showConnectionInfo   = VariantValue::Key("ShowConnectionInfo").TryGet<bool>(m_config).value_or(true);
     const bool checkForUpdates      = VariantValue::Key("CheckForUpdates").TryGet<bool>(m_config).value_or(true);
     const string language           = AppSettings::GetLanguageOverride(m_config);
-#ifdef Q_OS_WIN
     const bool forceNativeDnsSD     = VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(m_config).value_or(false);
-#endif
 
     QPointer<QDialog> dlg = new QDialog(this);
 
@@ -3424,7 +3356,7 @@ void MainDlg::OnOptions()
 
     try
     {
-        for (const auto& device : AlsaAudio::ListDevices())
+        for (const auto& device : Audio::ListDevices())
         {
             if (device.first != "default"s)
             {
@@ -3470,14 +3402,12 @@ void MainDlg::OnOptions()
     passwordNote->setWordWrap(true);
     airPlayLayout->addRow(passwordNote);
 
-#ifdef Q_OS_WIN
     QPointer<QComboBox> dnsSdDropList = new QComboBox;
 
     dnsSdDropList->addItem(GetString(StringID::LABEL_BONJOUR_IF_AVAILABLE), "bonjour");
     dnsSdDropList->addItem(GetString(StringID::LABEL_SYSTEM), "system");
     dnsSdDropList->setCurrentIndex(forceNativeDnsSD ? 1 : 0);
     airPlayLayout->addRow(GetString(StringID::LABEL_DNS_SD), dnsSdDropList);
-#endif
 
     QPointer<QGroupBox> airPlayGroup = new QGroupBox(QStringLiteral("AirPlay"));
     airPlayGroup->setLayout(airPlayLayout);
@@ -3609,7 +3539,6 @@ void MainDlg::OnOptions()
         const bool newAirPlay2          = airPlay2Option->isChecked();
         const bool newShowConnectionInfo = connectionInfoOption->isChecked();
         const bool newCheckForUpdates   = checkForUpdatesOption->isChecked();
-#ifdef Q_OS_WIN 
         const bool newForceNativeDnsSD  = dnsSdDropList->currentData().toString().toStdString() == "system"s;
 
         if (newForceNativeDnsSD != forceNativeDnsSD)
@@ -3630,7 +3559,6 @@ void MainDlg::OnOptions()
                 spdlog::info("*Failed* to change DnsSD to {}", newForceNativeDnsSD ? "native" : "bonjour");
             }
         }
-#endif
         if (newNoMediaControl != noMediaControl)
         {
             VariantValue::Key("NoMediaControl").Set(m_config, newNoMediaControl);
@@ -3806,7 +3734,7 @@ void MainDlg::OnUpdateCheckFinished(int status, QString version, QString url, bo
 
         QMessageBox msgBox(this);
 
-        msgBox.setWindowIcon(m_iconShairportQt);
+        msgBox.setWindowIcon(m_iconApp);
 
         if (result == UpdateChecker::Status::UpdateAvailable)
         {
@@ -3867,7 +3795,6 @@ void MainDlg::ShowUpdateNotification(const QString& version, const QString& url)
     const QString title = GetString(StringID::UPDATE_AVAILABLE_TITLE);
     const QString text = GetString(StringID::UPDATE_AVAILABLE_TEXT).arg(version);
 
-#ifdef Q_OS_WIN
     if (m_bUseWinToast)
     {
         // Note: the handler is owned by WinToast and may outlive this dialog,
@@ -3935,12 +3862,11 @@ void MainDlg::ShowUpdateNotification(const QString& version, const QString& url)
         }
         spdlog::error("WinToast::showToast failed");
     }
-#endif
     if (m_systemTray && m_systemTray->isVisible() && QSystemTrayIcon::supportsMessages())
     {
         // a click on the message opens the release page
         m_trayMessageUrl = url;
-        m_systemTray->showMessage(title, text, m_iconShairportQt);
+        m_systemTray->showMessage(title, text, m_iconApp);
     }
 }
 

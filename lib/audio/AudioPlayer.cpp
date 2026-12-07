@@ -1,5 +1,3 @@
-#ifdef _WIN32
-
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -482,7 +480,7 @@ namespace
 
 struct AudioPlayer::Impl
 {
-    Impl(IStream* stream, string device, AlsaAudio::OutputOptions options);
+    Impl(IStream* stream, string device, Audio::OutputOptions options);
     ~Impl();
 
     int Run() noexcept;
@@ -533,7 +531,7 @@ private:
     ComPtr<IStream>                 m_stream;
     BlobStream*                     m_blob{ nullptr };      // gain, discards and the latency report (pipes)
     const string                    m_deviceSetting;
-    const AlsaAudio::OutputOptions  m_options;
+    const Audio::OutputOptions  m_options;
     PcmFormat                       m_format;
     uint64_t                        m_dataBytes{ 0 };
 
@@ -602,7 +600,7 @@ private:
     uint64_t                        m_discards{ 0 };
 };
 
-AudioPlayer::Impl::Impl(IStream* stream, string device, AlsaAudio::OutputOptions options)
+AudioPlayer::Impl::Impl(IStream* stream, string device, Audio::OutputOptions options)
     : m_stream(stream)
     , m_deviceSetting(move(device))
     , m_options(options)
@@ -1973,7 +1971,7 @@ void AudioPlayer::Impl::PublishLatency() noexcept
 /////////////////////////////////////////////////////////////////////////////////
 // AudioPlayer
 
-AudioPlayer::AudioPlayer(IStream* stream, string device, AlsaAudio::OutputOptions options)
+AudioPlayer::AudioPlayer(IStream* stream, string device, Audio::OutputOptions options)
     : m_impl(make_unique<Impl>(stream, move(device), options))
 {
 }
@@ -1986,9 +1984,9 @@ int AudioPlayer::Run() noexcept
 }
 
 /////////////////////////////////////////////////////////////////////////////////
-// AlsaAudio (the public interface, see audio/PlaySound.h)
+// Audio (the public interface, see audio/PlaySound.h)
 
-namespace AlsaAudio
+namespace Audio
 {
     future<int> Play(IStream* stream, string device /*= "default"*/)
     {
@@ -2116,4 +2114,3 @@ namespace AlsaAudio
     }
 }
 
-#endif // _WIN32

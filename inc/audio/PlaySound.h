@@ -7,7 +7,7 @@
 
 struct IStream;
 
-namespace AlsaAudio
+namespace Audio
 {
 	// Audio output settings, read at the start of each playback (Play())
 	struct OutputOptions

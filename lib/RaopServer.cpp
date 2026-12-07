@@ -694,7 +694,7 @@ void RaopServer::Run() noexcept
 
 				try
 				{
-#if defined(_DEBUG) && defined(_WIN32) && 0
+#if defined(_DEBUG) && 0
 					if (request.method != "OPTIONS"s)
 					{
 						string header;
@@ -1364,7 +1364,6 @@ void RaopServer::Run() noexcept
 
 		int port = 5000;
 
-#ifdef _WIN32
 		string legacyApName;
 		GetValueFromRegistry(HKEY_CURRENT_USER, "ApName", legacyApName, "Software\\Shairport4w");
 
@@ -1372,7 +1371,6 @@ void RaopServer::Run() noexcept
 		{
 			port += 10;
 		}
-#endif
 
 		// try several ports until we find one to listen to
 		for (; port <= 6000; ++port)

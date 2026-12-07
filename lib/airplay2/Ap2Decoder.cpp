@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
 extern "C"
 {
 #include <libavcodec/avcodec.h>
@@ -46,7 +46,7 @@ namespace AirPlay2
         }
     }
 
-#ifdef SHAIRPORT_HAS_FFMPEG
+#ifdef SONORA_HAS_FFMPEG
     namespace
     {
         int SampleRateIndex(int rate)
