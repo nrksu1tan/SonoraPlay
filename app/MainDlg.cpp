@@ -3288,6 +3288,7 @@ void MainDlg::OnOptions()
     const auto noMediaControl       = VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false);
     const auto sysMediaControl      = VariantValue::Key("SystemIntegratedMultimediaControl").TryGet<bool>(m_config).value_or(true);
     const bool airPlay2             = VariantValue::Key("EnableAirPlay2").TryGet<bool>(m_config).value_or(true);
+    const bool losslessOnly         = VariantValue::Key("Ap2LosslessOnly").TryGet<bool>(m_config).value_or(false);
     const bool hasPassword          = VariantValue::Key("HasPassword").TryGet<bool>(m_config).value_or(false);
     const bool showConnectionInfo   = VariantValue::Key("ShowConnectionInfo").TryGet<bool>(m_config).value_or(true);
     const bool checkForUpdates      = VariantValue::Key("CheckForUpdates").TryGet<bool>(m_config).value_or(true);
@@ -3397,6 +3398,20 @@ void MainDlg::OnOptions()
     // AirPlay 2 requires FFmpeg for audio decoding
     airPlay2Option->setEnabled(AirPlay2::Service::IsSupported());
     airPlayLayout->addRow(airPlay2Option);
+
+    QPointer<QCheckBox> losslessOption = new QCheckBox(GetString(StringID::LABEL_AIRPLAY2_LOSSLESS_ONLY));
+    losslessOption->setChecked(losslessOnly);
+    losslessOption->setToolTip(GetString(StringID::TOOLTIP_AIRPLAY2_LOSSLESS_ONLY));
+    losslessOption->setEnabled(airPlay2Option->isEnabled() && airPlay2);
+    airPlayLayout->addRow(losslessOption);
+
+    dlg->connect(airPlay2Option, &QCheckBox::toggled, losslessOption, [losslessOption](bool checked)
+        {
+            if (losslessOption)
+            {
+                losslessOption->setEnabled(checked);
+            }
+        });
 
     QPointer<QLabel> passwordNote = new QLabel(GetString(StringID::LABEL_AIRPLAY2_PASSWORD_NOTE));
     passwordNote->setWordWrap(true);
@@ -3537,6 +3552,7 @@ void MainDlg::OnOptions()
         const bool newNoMediaControl    = mediaControlOption->isChecked();
         const bool newSysMediaControl   = sysMMControlOption->isChecked();
         const bool newAirPlay2          = airPlay2Option->isChecked();
+        const bool newLosslessOnly      = losslessOption->isChecked();
         const bool newShowConnectionInfo = connectionInfoOption->isChecked();
         const bool newCheckForUpdates   = checkForUpdatesOption->isChecked();
         const bool newForceNativeDnsSD  = dnsSdDropList->currentData().toString().toStdString() == "system"s;
@@ -3596,6 +3612,11 @@ void MainDlg::OnOptions()
 
             // restart the RAOP service
             restartRaopService = true;
+        }
+        if (newLosslessOnly != losslessOnly)
+        {
+            // read by the AirPlay 2 service with every connection
+            VariantValue::Key("Ap2LosslessOnly").Set(m_config, newLosslessOnly);
         }
         if (newShowConnectionInfo != showConnectionInfo)
         {

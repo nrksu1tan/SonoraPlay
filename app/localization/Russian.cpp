@@ -222,6 +222,12 @@ namespace Localization::Russian
 		case StringID::TOOLTIP_EXCLUSIVE_MODE:
 			return "Sonora Play занимает устройство целиком: другие приложения не смогут через него звучать,\nа громкость и звуковые эффекты Windows не применяются."s;
 
+		case StringID::LABEL_AIRPLAY2_LOSSLESS_ONLY:
+			return "Просить звук без потерь (ALAC, эксперимент)"s;
+
+		case StringID::TOOLTIP_AIRPLAY2_LOSSLESS_ONLY:
+			return "Сообщает iPhone, что по AirPlay 2 принимается только Apple Lossless, без AAC.\nЕсли после этого iPhone играет с задержкой около 2 секунд или не подключается, выключите.\nДействует со следующего подключения."s;
+
 		case StringID::LABEL_AIRPLAY2_PASSWORD_NOTE:
 			return "AirPlay 2 не работает с паролем: пока пароль задан, доступен только AirPlay 1."s;
 

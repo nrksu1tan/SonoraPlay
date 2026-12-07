@@ -221,6 +221,12 @@ namespace Localization::English
 		case StringID::TOOLTIP_EXCLUSIVE_MODE:
 			return "Sonora Play takes the device for itself: other apps can't play sound on it meanwhile,\nand the Windows volume and sound effects are bypassed."s;
 
+		case StringID::LABEL_AIRPLAY2_LOSSLESS_ONLY:
+			return "Ask for lossless audio (ALAC, experimental)"s;
+
+		case StringID::TOOLTIP_AIRPLAY2_LOSSLESS_ONLY:
+			return "Tells the iPhone that only Apple Lossless is accepted for AirPlay 2, instead of AAC.\nIf the iPhone then plays with a delay of about 2 seconds or doesn't connect, switch it off again.\nTakes effect with the next connection."s;
+
 		case StringID::LABEL_AIRPLAY2_PASSWORD_NOTE:
 			return "AirPlay 2 doesn't work with a password: while one is set, only AirPlay 1 is offered."s;
 
