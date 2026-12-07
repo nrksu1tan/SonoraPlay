@@ -39,9 +39,6 @@ namespace AirPlay2
         // supported formats (see Ap2Decoder.cpp)
         constexpr uint64_t RealtimeFormats = 0x40000 | 0x400000;                        // ALAC/44.1k/16, AAC-LC/44.1k
         constexpr uint64_t BufferedFormats = 0x40000 | 0x200000 | 0x400000 | 0x800000; // + ALAC/48k/24, AAC-LC/48k
-        // experimental ("Ap2LosslessOnly"): no AAC for buffered streams, so the sender has to send ALAC
-        // (otherwise it sends ALAC only for lossless sources, e.g. Apple Music with lossless enabled)
-        constexpr uint64_t BufferedLosslessFormats = 0x40000 | 0x200000;                // ALAC/44.1k/16, ALAC/48k/24
 
         const char* Hex = "0123456789abcdef";
 
@@ -817,13 +814,7 @@ namespace AirPlay2
 
         auto formats = Plist::Dict();
         formats.Set("audioStream", Plist::UInteger(RealtimeFormats));
-        const bool losslessOnly = VariantValue::Key("Ap2LosslessOnly").TryGet<bool>(m_config).value_or(false);
-        formats.Set("bufferStream", Plist::UInteger(losslessOnly ? BufferedLosslessFormats : BufferedFormats));
-
-        if (losslessOnly)
-        {
-            spdlog::debug("AirPlay2: /info offers only lossless formats for buffered audio (experimental)");
-        }
+        formats.Set("bufferStream", Plist::UInteger(BufferedFormats));
         info.Set("supportedFormats", move(formats));
 
         // the TXT records of the _airplay._tcp service
