@@ -867,6 +867,17 @@ void SettingsDlg::CreateAboutPage()
         link->setOpenExternalLinks(true);
         link->setTextInteractionFlags(Qt::TextBrowserInteraction);
         link->setAccessibleName(repositoryText);
+
+        // the author first
+        const QString authorUrl = QString::fromUtf8(AppInfo::AuthorUrl);
+        const QString authorName = QString::fromUtf8(AppInfo::Author);
+        auto* author = new QLabel(QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:none\">%3</a>")
+            .arg(authorUrl, c.accentText.name(), authorName.toHtmlEscaped()));
+        author->setTextFormat(Qt::RichText);
+        author->setOpenExternalLinks(true);
+        author->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        author->setAccessibleName(authorName);
+        card->AddRow(new ui::Row(S(StringID::ABOUT_AUTHOR), author));
         card->AddRow(new ui::Row(S(StringID::ABOUT_PROJECT_PAGE), link));
         card->AddRow(new ui::Row(S(StringID::ABOUT_PROTOCOLS), ValueLabel(S(StringID::ABOUT_PROTOCOLS_VALUE))));
         card->AddRow(new ui::Row(S(StringID::ABOUT_BASED_ON), ValueLabel(QStringLiteral("ShairportQt"))));

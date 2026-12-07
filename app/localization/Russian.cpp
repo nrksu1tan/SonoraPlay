@@ -769,6 +769,9 @@ namespace Localization::Russian
 		case StringID::SUBTITLE_EXCLUSIVE:
 			return "Bit-perfect, в обход микшера Windows"s;
 
+		case StringID::ABOUT_AUTHOR:
+			return "Автор"s;
+
 		}
 		return English::GetString(id);
 	}

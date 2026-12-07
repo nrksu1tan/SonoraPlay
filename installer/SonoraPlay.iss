@@ -26,7 +26,7 @@
   #define AppExeBase       "SonoraPlay"
 #endif
 #define AppExeName         AppExeBase + ".exe"
-#define AppPublisher       "Sonora Play contributors"
+#define AppPublisher       "Nursultan"
 #define AppURL             "https://github.com/nrksu1tan/SonoraPlay"
 
 #define AppMutexName       "SonoraPlay_AppMutex"
@@ -61,7 +61,7 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-AppCopyright=Sonora Play contributors. Based on ShairportQt by Frank Friemel.
+AppCopyright=Copyright (C) 2026 Nursultan. Based on ShairportQt by Frank Friemel.
 AppComments=AirPlay audio receiver for Windows, formerly ShairportQt by Frank Friemel
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}

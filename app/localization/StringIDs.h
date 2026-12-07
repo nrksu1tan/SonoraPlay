@@ -274,6 +274,7 @@ enum StringID {
 	HELP_LOG_TO_FILE,
 	HELP_LOG_FOLDER,
 	SUBTITLE_EXCLUSIVE,
+	ABOUT_AUTHOR,
 
 	// (keep last: the number of the string IDs + 1)
 	STRING_ID_END

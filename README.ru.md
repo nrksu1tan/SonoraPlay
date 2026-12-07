@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  автор — <a href="https://github.com/nrksu1tan"><b>Nursultan</b></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/nrksu1tan/SonoraPlay/actions/workflows/build.yaml"><img src="https://github.com/nrksu1tan/SonoraPlay/actions/workflows/build.yaml/badge.svg" alt="Сборка"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 | 11">
   <img src="https://img.shields.io/badge/AirPlay-1%20%2B%202-555555" alt="AirPlay 1 + 2">
@@ -36,9 +40,8 @@ Sonora Play появляется в списке AirPlay на iPhone, как о�
 компьютера: из Apple Music, Spotify, YouTube, подкастов и любого другого приложения. Пока играет трек, его обложка
 крутится на пластинке, а управлять воспроизведением можно с компьютера, с клавиатуры или из медиапанели Windows.
 
-> **Раньше — ShairportQt.** Sonora Play продолжает [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) Франка
-> Фримеля: с AirPlay 2, новым интерфейсом и упором на Windows. Если вы искали ShairportQt, вы по адресу: Sonora Play
-> подхватит его настройки.
+> Пользовались **ShairportQt**? Sonora Play — его преемник и подхватит его настройки, подробнее в разделе
+> [История](#история).
 
 ## Как начать
 
@@ -249,10 +252,19 @@ GitHub Actions так же собирает и проверяет каждый �
 приложение, с которого играете, и приложите `SonoraPlay.log` (см. [выше](#если-что-то-не-работает)). Делайте
 пул-реквесты по одной теме и проверяйте, что обе тестовые программы проходят.
 
+## История
+
+Sonora Play делает [Nursultan](https://github.com/nrksu1tan). Проект начался в 2026 году как продолжение
+[ShairportQt](https://github.com/Frank-Friemel/ShairportQt) Франка Фримеля (порта Shairport4w на Qt) и вырос в
+самостоятельную программу: AirPlay 2 по умолчанию, вывод звука через WASAPI, обработка звука, новый интерфейс,
+установщик и выпуски. В репозитории сохранена вся история, поэтому коммиты ShairportQt — тоже её часть.
+
+Если вы пользовались ShairportQt: при первом запуске Sonora Play подхватит его настройки и автозапуск. Не запускайте их
+одновременно — у них один и тот же идентификатор AirPlay.
+
 ## Благодарности
 
-Sonora Play построена на работе этих людей и проектов:
-
+- **[Nursultan](https://github.com/nrksu1tan)** — автор и разработчик Sonora Play
 - **Франк Фримель (Frank Friemel)** — автор [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) и Shairport4w,
   на коде которых основана Sonora Play
 - **Джеймс Лэрд (James Laird)** — автор оригинального [Shairport](https://github.com/abrasive/shairport)

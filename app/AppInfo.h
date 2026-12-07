@@ -20,6 +20,10 @@ namespace AppInfo
     constexpr const wchar_t*    AppMutexName        = L"SonoraPlay_AppMutex";
     constexpr const wchar_t*    AppMutexNameGlobal  = L"Global\\SonoraPlay_AppMutex";
 
+    // who makes Sonora Play (the About page, the version resource and the installer say the same)
+    constexpr const char*       Author          = "Nursultan";
+    constexpr const char*       AuthorUrl       = "https://github.com/nrksu1tan";
+
     constexpr const char*       RepositoryUrl   = "https://github.com/nrksu1tan/SonoraPlay";
     constexpr const char*       ReleasesUrl     = "https://github.com/nrksu1tan/SonoraPlay/releases/latest";
 

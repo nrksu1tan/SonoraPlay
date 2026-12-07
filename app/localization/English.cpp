@@ -775,6 +775,9 @@ namespace Localization::English
 		case StringID::SUBTITLE_EXCLUSIVE:
 			return "Bit-perfect, past the Windows mixer"s;
 
+		case StringID::ABOUT_AUTHOR:
+			return "Author"s;
+
 		}
 		throw runtime_error("undefined string-id");
 	}

@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  by <a href="https://github.com/nrksu1tan"><b>Nursultan</b></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/nrksu1tan/SonoraPlay/actions/workflows/build.yaml"><img src="https://github.com/nrksu1tan/SonoraPlay/actions/workflows/build.yaml/badge.svg" alt="Build"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 | 11">
   <img src="https://img.shields.io/badge/AirPlay-1%20%2B%202-555555" alt="AirPlay 1 + 2">
@@ -36,9 +40,7 @@ Sonora Play shows up in the AirPlay list of your iPhone like any AirPlay speaker
 your PC: from Apple Music, Spotify, YouTube, podcasts or any other app. The album art turns on a record while the
 track plays, and you control the playback from the PC, the keyboard or the Windows media overlay.
 
-> **Formerly ShairportQt.** Sonora Play continues [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) by
-> Frank Friemel, with AirPlay 2, a new interface and a focus on Windows. If you were looking for ShairportQt, you're in
-> the right place: Sonora Play takes over its settings.
+> Coming from **ShairportQt**? Sonora Play is its successor and takes over its settings, see [History](#history).
 
 ## Getting started
 
@@ -249,10 +251,19 @@ Bug reports and pull requests are welcome. For a bug, describe your Windows vers
 attach `SonoraPlay.log` (see [above](#troubleshooting)). Please keep pull requests focused, and make sure that both
 test programs pass.
 
+## History
+
+Sonora Play is made by [Nursultan](https://github.com/nrksu1tan). It started in 2026 as a continuation of
+[ShairportQt](https://github.com/Frank-Friemel/ShairportQt) by Frank Friemel, a Qt port of Shairport4w, and has
+grown into an app of its own: AirPlay 2 by default, audio output through WASAPI, sound processing, a new interface,
+the installer and the releases. The repository keeps the full history, so the commits of ShairportQt are part of it.
+
+If you used ShairportQt: Sonora Play takes over its settings and its "start with Windows" entry the first time it
+starts. Don't run both at the same time, because they would share the same AirPlay identity.
+
 ## Credits
 
-Sonora Play is built on the work of these people and projects:
-
+- **[Nursultan](https://github.com/nrksu1tan)**, author and maintainer of Sonora Play
 - **Frank Friemel**, author of [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) and Shairport4w, on whose
   code Sonora Play is based
 - **James Laird**, author of the original [Shairport](https://github.com/abrasive/shairport)
