@@ -1,0 +1,24 @@
+{
+  "name": "sonora-play",
+  "version": "1.0.0.7",
+  "description": "AirPlay 2 audio receiver for Windows (formerly ShairportQt)",
+  "homepage": "https://github.com/nrksu1tan/SonoraPlay",
+  "license": "GPL-3.0-only",
+  "dependencies": [
+    "qtbase",
+    "openssl",
+    "spdlog",
+    "sockpp",
+    {
+      "name": "wintoast",
+      "platform": "windows"
+    },
+    "gtest",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [ "avcodec", "swresample" ]
+    }
+  ],
+  "builtin-baseline": "085a2c3559229d0f0828d8eabc5d8acecefef2ba"
+}
