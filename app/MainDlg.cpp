@@ -148,6 +148,7 @@ MainDlg::MainDlg(QApplication* app,
     connect(this, &MainDlg::UpdateMMState, this, &MainDlg::OnUpdateMMState);
     connect(this, &MainDlg::UpdateWidgets, this, &MainDlg::OnUpdateWidgets);
     connect(this, &MainDlg::SetProgressInfo, this, &MainDlg::OnProgressInfo);
+    connect(this, &MainDlg::SetConnectionInfo, this, &MainDlg::OnConnectionInfo);
     connect(this, &MainDlg::ShowStatus, this, &MainDlg::OnShowStatus);
     connect(this, &MainDlg::SetPlayState, this, &MainDlg::OnPlayState);
     connect(this, &MainDlg::ShowDmapInfo, this, &MainDlg::OnDmapInfo);
@@ -273,19 +274,27 @@ void MainDlg::RunScheduler() noexcept
                     {
                         try
                         {
-                            const auto client = raopServer->GetClient(clientID);
-
-                            if (client.IsValid())
+                            try
                             {
-                                auto clientInfo = VariantValue::Key("clientInfo").TryGet<string>(client);
+                                // AirPlay 2 senders aren't in the RAOP client collection
+                                const auto client = raopServer->GetClient(clientID);
 
-                                if (clientInfo.has_value())
+                                if (client.IsValid())
                                 {
-                                    clientID = std::move(clientInfo.value());
+                                    auto clientInfo = VariantValue::Key("clientInfo").TryGet<string>(client);
+
+                                    if (clientInfo.has_value())
+                                    {
+                                        clientID = std::move(clientInfo.value());
+                                    }
                                 }
+                            }
+                            catch (...)
+                            {
                             }
 
                             emit SetProgressInfo(position, duration, clientID.c_str());
+                            emit SetConnectionInfo(QString::fromStdString(raopServer->GetConnectionInfo()));
                             progressState = 0;
 
                             if (raopServer->IsPlaying())
@@ -318,6 +327,7 @@ void MainDlg::RunScheduler() noexcept
                         {
                             // empty the progress info
                             emit SetProgressInfo(0, 0, emptyString);
+                            emit SetConnectionInfo(emptyString);
 
                             // empty the title info
                             emit ShowDmapInfo(emptyString, emptyString, emptyString);
@@ -475,8 +485,24 @@ void MainDlg::WidgetCreateStatusGroup()
 
     QPointer<QHBoxLayout> layout = new QHBoxLayout;
 
+    QPointer<QVBoxLayout> statusLayout = new QVBoxLayout;
+    statusLayout->setSpacing(2);
+
     m_labelStatus = new QLabel;
-    layout->addWidget(m_labelStatus, 2);
+    statusLayout->addWidget(m_labelStatus);
+
+    // optional details about the current connection (AirPlay version, codec, ...)
+    m_labelConnectionInfo = new QLabel;
+    m_labelConnectionInfo->setWordWrap(true);
+    m_labelConnectionInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    QFont infoFont = m_labelConnectionInfo->font();
+    infoFont.setPointSizeF(infoFont.pointSizeF() * 0.9);
+    m_labelConnectionInfo->setFont(infoFont);
+    m_labelConnectionInfo->setForegroundRole(QPalette::ColorRole::PlaceholderText);
+    m_labelConnectionInfo->setVisible(false);
+    statusLayout->addWidget(m_labelConnectionInfo);
+
+    layout->addLayout(statusLayout, 2);
 
     m_buttonMinimize = new QPushButton(QIcon(":/minimize.png"), tr(""));
     m_buttonMinimize->setFlat(true);
@@ -935,6 +961,35 @@ void MainDlg::SendDacpCommand(const string& cmd)
 {
     unique_lock<mutex> sync(m_mtx);
 
+    if (m_currentDacpID.airPlay2 && m_currentDacpID.id)
+    {
+        // AirPlay 2 senders are remote controlled through the session's event channel
+        auto raopServer = m_raopServer;
+        sync.unlock();
+
+        if (!raopServer)
+        {
+            return;
+        }
+        try
+        {
+            auto asyncSendCommand = async(launch::async, [raopServer = std::move(raopServer), cmd]() -> void
+                {
+                    const bool ok = raopServer->SendAirPlay2Command(cmd);
+                    spdlog::debug("SendAirPlay2Command({}) result: {}", cmd, ok);
+                });
+            if (asyncSendCommand.wait_for(300ms) == future_status::timeout)
+            {
+                sync.lock();
+                m_listAsyncOperations.emplace_back(std::move(asyncSendCommand));
+            }
+        }
+        catch (const exception& e)
+        {
+            spdlog::error("Main Dialog: failed to SendAirPlay2Command({}): {}", cmd, e.what());
+        }
+        return;
+    }
     auto entry = m_mapDacpService.find(m_currentDacpID.id);
 
     if (entry != m_mapDacpService.end())
@@ -1142,7 +1197,7 @@ void MainDlg::OnSetCurrentDacpID(DacpID&& dacpID) noexcept
         const lock_guard<mutex> guard(m_mtx);
         m_currentDacpID = std::move(dacpID);
 
-        if (m_currentDacpID.id == 0 || m_mapDacpService.find(m_currentDacpID.id) != m_mapDacpService.end())
+        if (m_currentDacpID.id == 0 || m_currentDacpID.airPlay2 || m_mapDacpService.find(m_currentDacpID.id) != m_mapDacpService.end())
         {
             bPostNewState = true;
         }
@@ -1344,12 +1399,18 @@ void MainDlg::OnShowMessage(int text)
 }
 
 // Widget slot: UpdateMMState
+bool MainDlg::IsRemoteControlAvailable() const
+{
+    // m_mtx must be held
+    return m_currentDacpID.id != 0 &&
+        (m_currentDacpID.airPlay2 || m_mapDacpService.find(m_currentDacpID.id) != m_mapDacpService.end());
+}
+
 void MainDlg::OnUpdateMMState()
 {
     unique_lock<mutex> sync(m_mtx);
 
-    auto entry = m_mapDacpService.find(m_currentDacpID.id);
-    const bool enabled = entry != m_mapDacpService.end();
+    const bool enabled = IsRemoteControlAvailable();
     
     sync.unlock();
     
@@ -1371,8 +1432,7 @@ void MainDlg::OnPlayState(bool isPlaying)
     const bool wasPlaying = m_isPlaying;
     m_isPlaying = isPlaying;
 
-    auto entry = m_mapDacpService.find(m_currentDacpID.id);
-    const bool enabled = entry != m_mapDacpService.end();
+    const bool enabled = IsRemoteControlAvailable();
 
     sync.unlock();
 
@@ -1807,6 +1867,23 @@ void MainDlg::OnProgressInfo(int currentSeconds, int totalSeconds, QString conne
         const QString strStatus = GetString(StringID::STATUS_CONNECTED) + connectedClient;
         m_labelStatus->setText(strStatus);
     }
+}
+
+// Widget slot: SetConnectionInfo
+void MainDlg::OnConnectionInfo(QString info)
+{
+    const bool show = VariantValue::Key("ShowConnectionInfo").TryGet<bool>(m_config).value_or(true);
+
+    if (m_labelConnectionInfo->text() != info)
+    {
+        m_labelConnectionInfo->setText(info);
+
+        if (!info.isEmpty())
+        {
+            spdlog::info("Connection: {}", info.toStdString());
+        }
+    }
+    m_labelConnectionInfo->setVisible(show && !info.isEmpty());
 }
 
 // Widget slot: "This process should end"
@@ -2655,6 +2732,18 @@ void MainDlg::OnOptions()
     QPointer<QCheckBox> sysMMControlOption = new QCheckBox(GetString(StringID::LABEL_ENABLE_SYS_MM_CONTROL));
     sysMMControlOption->setCheckState(sysMediaControl ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
 
+    const bool airPlay2 = VariantValue::Key("EnableAirPlay2").TryGet<bool>(m_config).value_or(false);
+
+    QPointer<QCheckBox> airPlay2Option = new QCheckBox(GetString(StringID::LABEL_ENABLE_AIRPLAY2));
+    airPlay2Option->setCheckState(airPlay2 ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
+    // AirPlay 2 requires FFmpeg for audio decoding
+    airPlay2Option->setEnabled(AirPlay2::Service::IsSupported());
+
+    const bool showConnectionInfo = VariantValue::Key("ShowConnectionInfo").TryGet<bool>(m_config).value_or(true);
+
+    QPointer<QCheckBox> connectionInfoOption = new QCheckBox(GetString(StringID::LABEL_SHOW_CONNECTION_DETAILS));
+    connectionInfoOption->setCheckState(showConnectionInfo ? Qt::CheckState::Checked : Qt::CheckState::Unchecked);
+
     QPointer<QVBoxLayout> mainLayout = new QVBoxLayout(dlg);
 
     mainLayout->addWidget(bufferingGroup);
@@ -2665,6 +2754,8 @@ void MainDlg::OnOptions()
     mainLayout->addWidget(logToFileOption);
     mainLayout->addWidget(mediaControlOption);
     mainLayout->addWidget(sysMMControlOption);    
+    mainLayout->addWidget(airPlay2Option);
+    mainLayout->addWidget(connectionInfoOption);
     mainLayout->addWidget(buttonBox);
 
     dlg->setLayout(mainLayout);
@@ -2714,6 +2805,22 @@ void MainDlg::OnOptions()
                 m_multimediaStateReceiver->OnUpdatePlayState(m_isPlaying);
                 m_multimediaStateReceiver->OnUpdateTrackInfo();
             }
+        }
+        const bool newAirPlay2 = airPlay2Option->checkState() == Qt::CheckState::Checked;
+
+        if (newAirPlay2 != airPlay2)
+        {
+            VariantValue::Key("EnableAirPlay2").Set(m_config, newAirPlay2);
+
+            // restart the RAOP service
+            ShowMessage(StringID::RECONFIG_RAOP_SERVICE);
+        }
+        const bool newShowConnectionInfo = connectionInfoOption->checkState() == Qt::CheckState::Checked;
+
+        if (newShowConnectionInfo != showConnectionInfo)
+        {
+            VariantValue::Key("ShowConnectionInfo").Set(m_config, newShowConnectionInfo);
+            m_labelConnectionInfo->setVisible(newShowConnectionInfo && !m_labelConnectionInfo->text().isEmpty());
         }
         if (newLogToFile != logToFile)
         {
