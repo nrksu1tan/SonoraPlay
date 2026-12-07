@@ -30,7 +30,8 @@ namespace AirPlay2
         void Encrypt(const uint8_t* data, size_t len, std::string& out);
 
         // feeds raw (encrypted) bytes; decrypted payload is appended to "plain"
-        // returns false on an authentication failure
+        // returns false on an authentication failure (or an invalid frame length); the channel
+        // is unusable afterwards (all further calls fail) and the connection must be closed
         bool Decrypt(const uint8_t* data, size_t len, std::string& plain);
 
         // true if there are incomplete frame bytes buffered
@@ -42,5 +43,6 @@ namespace AirPlay2
         uint64_t    m_readCounter{ 0 };
         uint64_t    m_writeCounter{ 0 };
         Bytes       m_pending;
+        bool        m_failed{ false };
     };
 }

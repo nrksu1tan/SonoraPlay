@@ -40,6 +40,16 @@ namespace AirPlay2
 
         const char* Hex = "0123456789abcdef";
 
+        // limit of a response on the event channel (they are a few hundred bytes)
+        constexpr size_t MaxEventResponseSize = 64 * 1024;
+
+        // password protection is only supported with AirPlay 1
+        bool IsPasswordProtected(const SharedPtr<IValueCollection>& config)
+        {
+            return VariantValue::Key("HasPassword").TryGet<bool>(config).value_or(false) &&
+                !VariantValue::Key("Password").TryGet<string>(config).value_or(string{}).empty();
+        }
+
         string ToHex(const Bytes& data, bool upper = false, const char* separator = "")
         {
             string result;
@@ -108,16 +118,6 @@ namespace AirPlay2
             char buf[16];
             snprintf(buf, sizeof(buf), "0x%X", static_cast<unsigned int>(v & 0xffffffffULL));
             return buf;
-        }
-
-        bool WaitReadable(const sockpp::socket& socket, int ms) noexcept
-        {
-            const auto handle = socket.handle();
-            fd_set set;
-            FD_ZERO(&set);
-            FD_SET(handle, &set);
-            timeval tv{ ms / 1000, (ms % 1000) * 1000 };
-            return ::select(static_cast<int>(handle) + 1, &set, nullptr, nullptr, &tv) > 0;
         }
 
         bool IsPlistRequest(const Request& request)
@@ -240,6 +240,12 @@ namespace AirPlay2
             if (n <= 0 || !m_cipher.Decrypt(buffer, static_cast<size_t>(n), response))
             {
                 spdlog::warn("AirPlay2: event channel closed while waiting for a response");
+                m_open = false;
+                return -1;
+            }
+            if (response.size() > MaxEventResponseSize)
+            {
+                spdlog::warn("AirPlay2: response on the event channel is too large");
                 m_open = false;
                 return -1;
             }
@@ -464,10 +470,7 @@ namespace AirPlay2
             return false;
         }
         // password protection is only supported with AirPlay 1
-        const bool hasPassword = VariantValue::Key("HasPassword").TryGet<bool>(m_config).value_or(false) &&
-            !VariantValue::Key("Password").TryGet<string>(m_config).value_or(string{}).empty();
-
-        return !hasPassword;
+        return !IsPasswordProtected(m_config);
     }
 
     uint64_t Service::Features() const
@@ -580,6 +583,14 @@ namespace AirPlay2
     {
         if (!IsAirPlay2Request(connection, request))
         {
+            return false;
+        }
+        if (IsPasswordProtected(m_config))
+        {
+            // AirPlay 2 doesn't support the password: its requests (pairing, SETUP, ...) are left to
+            // the AirPlay 1 code which requires the authentication (the hosting server shouldn't even
+            // call us in this case, see IsEnabled())
+            spdlog::warn("AirPlay2: {} {} refused, the receiver is password protected", request.method, NormalizedPath(request.path));
             return false;
         }
         const string& m = request.method;
@@ -813,6 +824,13 @@ namespace AirPlay2
 
                             if (socket)
                             {
+                                if (!IsPeerAddress(socket, remoteAddr))
+                                {
+                                    // anyone else could take over (and block) the remote control of the sender
+                                    spdlog::warn("AirPlay2: rejected event channel connection from another host than {}", remoteAddr);
+                                    socket.close();
+                                    continue;
+                                }
                                 release();
 
                                 if (secret.empty())
@@ -1060,8 +1078,17 @@ namespace AirPlay2
         {
             const uint64_t secs = anchor.Get("networkTimeSecs").AsUInt();
             const uint64_t frac = anchor.Get("networkTimeFrac").AsUInt();
-            networkTimeNs = static_cast<int64_t>(secs * 1'000'000'000ULL + (((frac >> 32) * 1'000'000'000ULL) >> 32));
-            clockId = anchor.Get("networkTimeTimelineID").AsUInt();
+
+            // larger values would overflow the (signed) nanosecond arithmetic (PTP times are < 2^32 s)
+            if (secs < (1ULL << 32))
+            {
+                networkTimeNs = static_cast<int64_t>(secs * 1'000'000'000ULL + (((frac >> 32) * 1'000'000'000ULL) >> 32));
+                clockId = anchor.Get("networkTimeTimelineID").AsUInt();
+            }
+            else
+            {
+                spdlog::warn("AirPlay2: SETRATEANCHORTIME with an invalid network time ({} s)", secs);
+            }
         }
         connection.m_session->SetRateAnchor(rate, rtpTime, networkTimeNs, clockId);
     }

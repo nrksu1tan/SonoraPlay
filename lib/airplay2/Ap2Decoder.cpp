@@ -129,6 +129,11 @@ namespace AirPlay2
                 {
                     return false;
                 }
+                // an empty packet would be treated as end of stream; audio packets are < 64 KiB
+                if (!data || len == 0 || len > MaxPacketSize)
+                {
+                    return false;
+                }
                 if (av_new_packet(m_packet, static_cast<int>(len)) < 0)
                 {
                     return false;
@@ -144,6 +149,21 @@ namespace AirPlay2
                 }
                 while ((ret = avcodec_receive_frame(m_ctx, m_frame)) == 0)
                 {
+                    const int channels = FrameChannels(m_frame);
+
+                    if (channels <= 0 || channels > MaxChannels || m_frame->sample_rate <= 0 || m_frame->nb_samples <= 0)
+                    {
+                        // skipped (but the decoder's output is still drained)
+                        av_frame_unref(m_frame);
+                        continue;
+                    }
+                    // the decoder may change its output within the stream (e.g. AAC with an
+                    // ADTS header or a program config element changes the channel count):
+                    // the resampler reads as many planes as it was configured for
+                    if (m_swr && (m_frame->format != m_swrFormat || m_frame->sample_rate != m_swrRate || channels != m_swrChannels))
+                    {
+                        swr_free(&m_swr);
+                    }
                     if (!m_swr && !OpenResampler())
                     {
                         av_frame_unref(m_frame);
@@ -185,6 +205,12 @@ namespace AirPlay2
                 }
                 const auto extra = MakeExtradata(m_format);
                 m_ctx->extradata = static_cast<uint8_t*>(av_mallocz(extra.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+
+                if (!m_ctx->extradata)
+                {
+                    avcodec_free_context(&m_ctx);
+                    return;
+                }
                 memcpy(m_ctx->extradata, extra.data(), extra.size());
                 m_ctx->extradata_size = static_cast<int>(extra.size());
                 m_ctx->sample_rate = m_format.sampleRate;
@@ -202,6 +228,15 @@ namespace AirPlay2
                 }
                 m_packet = av_packet_alloc();
                 m_frame = av_frame_alloc();
+            }
+
+            static int FrameChannels(const AVFrame* frame) noexcept
+            {
+#ifdef AP2_HAS_CH_LAYOUT
+                return frame->ch_layout.nb_channels;
+#else
+                return frame->channels;
+#endif
             }
 
             bool OpenResampler()
@@ -230,6 +265,9 @@ namespace AirPlay2
                     swr_free(&m_swr);
                     return false;
                 }
+                m_swrFormat = m_frame->format;
+                m_swrRate = m_frame->sample_rate;
+                m_swrChannels = FrameChannels(m_frame);
                 return true;
             }
 
@@ -253,11 +291,19 @@ namespace AirPlay2
                 }
             }
 
+            static constexpr size_t MaxPacketSize = 64 * 1024;
+            static constexpr int MaxChannels = 8;
+
             const AudioFormat   m_format;
             AVCodecContext*     m_ctx{ nullptr };
             AVPacket*           m_packet{ nullptr };
             AVFrame*            m_frame{ nullptr };
             SwrContext*         m_swr{ nullptr };
+
+            // input parameters the resampler has been configured with
+            int                 m_swrFormat{ -1 };
+            int                 m_swrRate{ 0 };
+            int                 m_swrChannels{ 0 };
         };
     }
 

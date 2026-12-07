@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -76,9 +77,9 @@ namespace
     }
 
     // encrypted AirPlay 2 audio packet
-    Bytes MakeAudioPacket(const Bytes& key, uint32_t seq, uint32_t timestamp, uint32_t ssrc = 0x16000000)
+    Bytes MakeAudioPacket(const Bytes& key, uint32_t seq, uint32_t timestamp, uint32_t ssrc = 0x16000000, size_t payloadSize = 32)
     {
-        const Bytes payload(32, 0);
+        const Bytes payload(payloadSize, 0);
         Bytes packet(12 + payload.size() + 16 + 8);
         const uint32_t values[3] = { 0x80000000 | seq, timestamp, ssrc };
 
@@ -1131,4 +1132,348 @@ TEST(AirPlay2, SetupRejectsInvalidSampleRate)
     Response response;
     service.Handle(*connection, request, response);
     EXPECT_EQ(response.status, 501);
+}
+
+TEST(AirPlay2, PlistDictionaries)
+{
+    // a dictionary with many keys
+    constexpr int count = 3000;
+    auto dict = Plist::Dict();
+
+    for (int i = 0; i < count; ++i)
+    {
+        dict.Set("key" + to_string(i), Plist::Integer(i));
+    }
+    const auto binary = dict.ToBinary();
+
+    Plist parsed;
+    ASSERT_TRUE(Plist::FromBinary(binary.data(), binary.size(), parsed));
+    ASSERT_TRUE(parsed.IsDict());
+    EXPECT_EQ(parsed.Size(), static_cast<size_t>(count));
+    EXPECT_EQ(parsed.Get("key0").AsInt(), 0);
+    EXPECT_EQ(parsed.Get("key" + to_string(count - 1)).AsInt(), count - 1);
+
+    // duplicate keys: the first one wins
+    // object 0: dict { 1: 2, 1: 3 }, object 1: "a", object 2: 1, object 3: 2
+    Bytes data{ 'b', 'p', 'l', 'i', 's', 't', '0', '0' };
+    data.insert(data.end(), { 0xD2, 1, 1, 2, 3 });      // offset 8
+    data.insert(data.end(), { 0x51, 'a' });             // offset 13
+    data.insert(data.end(), { 0x10, 1 });               // offset 15
+    data.insert(data.end(), { 0x10, 2 });               // offset 17
+    data.insert(data.end(), { 8, 13, 15, 17 });         // offset table at 19
+
+    Bytes trailer(32, 0);
+    trailer[6] = 1;                     // offset size
+    trailer[7] = 1;                     // ref size
+    trailer[15] = 4;                    // number of objects
+    trailer[23] = 0;                    // top object
+    trailer[31] = 19;                   // offset table offset
+    data.insert(data.end(), trailer.begin(), trailer.end());
+
+    ASSERT_TRUE(Plist::FromBinary(data.data(), data.size(), parsed));
+    ASSERT_TRUE(parsed.IsDict());
+    EXPECT_EQ(parsed.Get("a").AsInt(), 1);
+
+    // a key which isn't a string
+    data[9] = 2;
+    EXPECT_FALSE(Plist::FromBinary(data.data(), data.size(), parsed));
+}
+
+TEST(AirPlay2, SecureChannelFailureIsFinal)
+{
+    const Bytes secret = AirPlay2::Crypto::RandomBytes(32);
+    auto controller = SecureChannel::ForControl(secret, false);
+    auto accessory = SecureChannel::ForControl(secret, true);
+
+    const string message = "GET /info RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+    string first;
+    string second;
+    controller.Encrypt(reinterpret_cast<const uint8_t*>(message.data()), message.size(), first);
+    controller.Encrypt(reinterpret_cast<const uint8_t*>(message.data()), message.size(), second);
+
+    // the first frame has been tampered with
+    first[4] ^= 1;
+    string plain;
+    EXPECT_FALSE(accessory.Decrypt(reinterpret_cast<const uint8_t*>(first.data()), first.size(), plain));
+
+    // the channel can't be used anymore, not even with a valid frame
+    EXPECT_FALSE(accessory.Decrypt(reinterpret_cast<const uint8_t*>(second.data()), second.size(), plain));
+    EXPECT_TRUE(plain.empty());
+
+    // a frame which is longer than allowed
+    auto accessory2 = SecureChannel::ForControl(secret, true);
+    const uint8_t tooLong[2] = { 0xff, 0xff };
+    EXPECT_FALSE(accessory2.Decrypt(tooLong, sizeof(tooLong), plain));
+    EXPECT_FALSE(accessory2.Decrypt(reinterpret_cast<const uint8_t*>(second.data()), second.size(), plain));
+}
+
+TEST(AirPlay2, SrpRejectsInvalidValues)
+{
+    SrpServer server("Pair-Setup", "3939");
+    SrpClient client("Pair-Setup", "3939");
+
+    Bytes M1;
+    ASSERT_TRUE(client.ProcessChallenge(server.Salt(), server.PublicKey(), M1));
+
+    Bytes proof;
+    // A = 0 (would make the session key predictable)
+    EXPECT_FALSE(server.VerifyClient(Bytes(384, 0), M1, proof));
+    EXPECT_FALSE(server.VerifyClient(Bytes{}, M1, proof));
+
+    // A larger than the group
+    Bytes large(385, 0);
+    large[0] = 1;
+    EXPECT_FALSE(server.VerifyClient(large, M1, proof));
+
+    // proof with a wrong length
+    EXPECT_FALSE(server.VerifyClient(client.PublicKey(), Bytes(M1.begin(), M1.end() - 1), proof));
+
+    // the valid values are still accepted
+    EXPECT_TRUE(server.VerifyClient(client.PublicKey(), M1, proof));
+    EXPECT_TRUE(client.VerifyServer(proof));
+}
+
+TEST(AirPlay2, PairVerifyRejectsLowOrderKey)
+{
+    Pairing pairing(AirPlay2::Crypto::Ed25519Key::Generate(), "AA:BB:CC:DD:EE:FF");
+
+    // the all-zero X25519 public key results in an all-zero shared secret
+    Tlv8 m1;
+    m1.Add(TlvType::State, 1);
+    m1.Add(TlvType::PublicKey, Bytes(32, 0));
+    auto data = m1.Encode();
+
+    Bytes response;
+    bool ok = false;
+    EXPECT_NO_THROW(ok = pairing.HandlePairVerify(data.data(), data.size(), response));
+    ASSERT_TRUE(ok);
+
+    Tlv8 m2;
+    ASSERT_TRUE(Tlv8::Decode(response.data(), response.size(), m2));
+    uint8_t error = 0;
+    EXPECT_TRUE(m2.GetByte(TlvType::Error, error));
+    EXPECT_EQ(error, static_cast<uint8_t>(TlvError::Authentication));
+    EXPECT_EQ(m2.Get(TlvType::EncryptedData), nullptr);
+
+    // M3 without a successful M1
+    Tlv8 m3;
+    m3.Add(TlvType::State, 3);
+    m3.Add(TlvType::EncryptedData, Bytes(64, 1));
+    data = m3.Encode();
+    ASSERT_TRUE(pairing.HandlePairVerify(data.data(), data.size(), response));
+    Tlv8 m4;
+    ASSERT_TRUE(Tlv8::Decode(response.data(), response.size(), m4));
+    EXPECT_TRUE(m4.GetByte(TlvType::Error, error));
+}
+
+TEST(AirPlay2, PtpClockLimits)
+{
+    // timestamps which would overflow the nanosecond arithmetic
+    uint8_t sync[44]{};
+    sync[1] = 0x02;         // version
+    sync[34] = 0xff;        // seconds (48 bit) >= 2^32
+
+    PtpMessage msg;
+    EXPECT_FALSE(PtpMessage::Parse(sync, sizeof(sync), msg));
+    sync[34] = 0;
+    sync[40] = 0xff;        // nanoseconds >= 10^9
+    EXPECT_FALSE(PtpMessage::Parse(sync, sizeof(sync), msg));
+    sync[40] = 0;
+    EXPECT_TRUE(PtpMessage::Parse(sync, sizeof(sync), msg));
+
+    // spoofed clock identities don't grow the clock table: the oldest clocks are dropped
+    // (received "in the future", so real PTP messages on the network can't interfere)
+    PtpClock clock;
+    const int64_t local = LocalTimeNs() + 1'000'000'000'000LL;
+    constexpr uint64_t clocks = 1000;
+
+    for (uint64_t id = 1; id <= clocks; ++id)
+    {
+        PtpMessage m;
+        m.type = 0;
+        m.twoStep = false;
+        m.clockId = id;
+        m.originNs = static_cast<int64_t>(id) * 1000;
+        clock.OnMessage(m, local + static_cast<int64_t>(id));
+    }
+    const auto expectedOffset = [local](uint64_t id) { return static_cast<int64_t>(id) * 1000 - (local + static_cast<int64_t>(id)); };
+
+    int64_t offset = 0;
+    ASSERT_TRUE(clock.GetOffset(clocks - 5, offset));
+    EXPECT_EQ(offset, expectedOffset(clocks - 5));
+
+    // clock 1 is gone: the most recently updated clock is used instead
+    ASSERT_TRUE(clock.GetOffset(1, offset));
+    EXPECT_EQ(offset, expectedOffset(clocks));
+
+    // a Follow_Up doesn't create a clock
+    PtpMessage followUp;
+    followUp.type = 8;
+    followUp.clockId = 0x123456789ULL;
+    followUp.originNs = 5;
+    clock.OnMessage(followUp, local + 2 * static_cast<int64_t>(clocks));
+    ASSERT_TRUE(clock.GetOffset(followUp.clockId, offset));
+    EXPECT_EQ(offset, expectedOffset(clocks));
+}
+
+TEST(AirPlay2, FlushTrackerLimitsDeferredFlushes)
+{
+    FlushTracker flush;
+    constexpr uint32_t count = 100;
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        flush.Deferred(1000 + i * 10, 1000 + i * 10 + 5);
+    }
+    const uint32_t firstKept = count - static_cast<uint32_t>(FlushTracker::MaxDeferred);
+
+    EXPECT_FALSE(flush.IsFlushed(1000));
+    EXPECT_FALSE(flush.IsFlushed(1000 + (firstKept - 1) * 10));
+    EXPECT_TRUE(flush.IsFlushed(1000 + firstKept * 10));
+    EXPECT_TRUE(flush.IsFlushed(1000 + (count - 1) * 10));
+}
+
+TEST(AirPlay2, PeerAddressCheck)
+{
+    sockpp::tcp_acceptor acceptor;
+    ASSERT_TRUE(acceptor.open(sockpp::inet_address("127.0.0.1", 0)));
+    const auto port = sockpp::inet_address(acceptor.address()).port();
+
+    sockpp::tcp_connector client;
+    ASSERT_TRUE(client.connect(sockpp::inet_address("127.0.0.1", port)));
+    EXPECT_TRUE(WaitReadable(acceptor, 2000));
+
+    auto accepted = acceptor.accept();
+    ASSERT_TRUE(accepted.is_open());
+
+    EXPECT_TRUE(IsPeerAddress(accepted, "127.0.0.1"));
+    EXPECT_TRUE(IsPeerAddress(accepted, "::ffff:127.0.0.1"));
+    EXPECT_FALSE(IsPeerAddress(accepted, "192.168.1.2"));
+
+    // only IPv4 addresses are compared
+    EXPECT_TRUE(IsPeerAddress(accepted, "fe80::1"));
+    EXPECT_TRUE(IsPeerAddress(accepted, ""));
+
+    EXPECT_FALSE(WaitReadable(accepted, 0));
+    const char ping = 'x';
+    ASSERT_EQ(client.write_n(&ping, 1), 1);
+    EXPECT_TRUE(WaitReadable(accepted, 2000));
+}
+
+TEST(AirPlay2, BufferedAudioMemoryIsLimited)
+{
+    if (!Ap2Decoder::IsAvailable())
+    {
+        GTEST_SKIP() << "no AirPlay 2 decoder";
+    }
+    auto config = MakeShared<ValueCollection>();
+
+    Ap2SessionParams params;
+    params.type = StreamType::Buffered;
+    params.sharedKey = AirPlay2::Crypto::RandomBytes(32);
+    params.clientID = "127.0.0.1";
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x400000, params.format));
+
+    Ap2AudioSession session(config, params, nullptr);
+
+    // without an anchor nothing is played: a sender which ignores the buffer size is throttled
+    constexpr size_t payloadSize = 60000;
+    constexpr uint32_t packets = 1000;  // ~60 MB
+    atomic<uint32_t> fed{ 0 };
+
+    thread sender([&]()
+        {
+            for (uint32_t seq = 0; seq < packets; ++seq)
+            {
+                const auto packet = MakeAudioPacket(params.sharedKey, seq, seq * 1024, 0x16000000, payloadSize);
+
+                if (!session.OnPacket(packet.data(), packet.size()))
+                {
+                    break;
+                }
+                ++fed;
+            }
+        });
+
+    for (int i = 0; i < 1000 && session.GetBufferedBytes() + payloadSize <= Ap2AudioSession::MaxBufferedBytes; ++i)
+    {
+        this_thread::sleep_for(10ms);
+    }
+    this_thread::sleep_for(200ms);
+
+    const size_t buffered = session.GetBufferedBytes();
+    EXPECT_LE(buffered, static_cast<size_t>(Ap2AudioSession::MaxBufferedBytes));
+    EXPECT_GT(buffered + payloadSize, static_cast<size_t>(Ap2AudioSession::MaxBufferedBytes));
+    EXPECT_EQ(session.GetQueuedFrames() * payloadSize, buffered);
+    EXPECT_LT(fed.load(), packets);
+
+    // stopping the session releases the sender
+    session.Stop();
+    sender.join();
+}
+
+TEST(AirPlay2, PasswordProtectionRefusesAirPlay2Requests)
+{
+    auto config = MakeShared<ValueCollection>();
+    VariantValue::Key("HWaddress").Set(config, vector<uint8_t>{ 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 });
+    VariantValue::Key("APname").Set(config, "Test"s);
+    VariantValue::Key("EnableAirPlay2").Set(config, true);
+    VariantValue::Key("HasPassword").Set(config, true);
+    VariantValue::Key("Password").Set(config, string("secret"));
+
+    Service service(config, nullptr);
+    EXPECT_FALSE(service.IsEnabled());
+
+    // a sender may send AirPlay 2 requests without looking at the advertisement
+    auto connection = service.CreateConnection();
+
+    Tlv8 m1;
+    m1.Add(TlvType::Method, 0);
+    m1.Add(TlvType::State, 1);
+    m1.Add(TlvType::Flags, 0x10);
+    const auto pairSetup = m1.Encode();
+
+    Request request;
+    request.method = "POST";
+    request.path = "/pair-setup";
+    request.body.assign(pairSetup.begin(), pairSetup.end());
+    request.remoteAddr = "127.0.0.1";
+    request.localAddr = "127.0.0.1";
+
+    Response response;
+    EXPECT_FALSE(service.Handle(*connection, request, response));
+    EXPECT_TRUE(response.body.empty());
+    EXPECT_FALSE(connection->IsAirPlay2());
+
+    // SETUP of a stream
+    auto stream = Plist::Dict();
+    stream.Set("type", Plist::Integer(96));
+    stream.Set("audioFormat", Plist::UInteger(0x400000));
+    stream.Set("shk", Plist::Data(Bytes(32, 7)));
+
+    auto streams = Plist::Array();
+    streams.Append(move(stream));
+
+    auto setup = Plist::Dict();
+    setup.Set("streams", move(streams));
+    const Bytes body = setup.ToBinary();
+
+    Request setupRequest;
+    setupRequest.method = "SETUP";
+    setupRequest.path = "rtsp://127.0.0.1/1";
+    setupRequest.headers["content-type"] = "application/x-apple-binary-plist";
+    setupRequest.body.assign(body.begin(), body.end());
+    setupRequest.remoteAddr = "127.0.0.1";
+    setupRequest.localAddr = "127.0.0.1";
+
+    Response setupResponse;
+    EXPECT_FALSE(service.Handle(*connection, setupRequest, setupResponse));
+    EXPECT_EQ(connection->Session(), nullptr);
+
+    // without the password the pairing is handled
+    VariantValue::Key("HasPassword").Set(config, false);
+    response = {};
+    EXPECT_TRUE(service.Handle(*connection, request, response));
+    EXPECT_EQ(response.status, 200);
+    EXPECT_FALSE(response.body.empty());
 }

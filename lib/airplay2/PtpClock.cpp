@@ -2,6 +2,7 @@
 #include "sockpp/udp_socket.h"
 #include "sockpp/inet_address.h"
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <chrono>
 
 using namespace std;
@@ -27,6 +28,12 @@ namespace AirPlay2
 
         constexpr size_t PtpHeaderSize = 34;
         constexpr int64_t StaleClockNs = 30'000'000'000LL;
+
+        // anyone on the network can send PTP messages with arbitrary clock identities
+        constexpr size_t MaxClocks = 16;
+
+        // larger timestamps would overflow the (signed) nanosecond arithmetic
+        constexpr uint64_t MaxSeconds = 1ULL << 32;
     }
 
     bool PtpMessage::Parse(const uint8_t* data, size_t len, PtpMessage& msg) noexcept
@@ -54,6 +61,11 @@ namespace AirPlay2
             }
             const uint64_t seconds = ReadBE(data + 34, 6);
             const uint64_t nanos = ReadBE(data + 40, 4);
+
+            if (seconds >= MaxSeconds || nanos >= 1'000'000'000ULL)
+            {
+                return false;
+            }
             msg.originNs = static_cast<int64_t>(seconds * 1'000'000'000ULL + nanos);
         }
         if (msg.type == 0xB)
@@ -188,6 +200,28 @@ namespace AirPlay2
     void PtpClock::OnMessage(const PtpMessage& msg, int64_t receivedLocalNs)
     {
         const lock_guard<mutex> guard(m_mtx);
+
+        const bool known = m_clocks.find(msg.clockId) != m_clocks.end();
+
+        if ((msg.type != 0x0 && msg.type != 0x8) || (msg.type == 0x8 && !known))
+        {
+            // only a Sync creates a clock
+            return;
+        }
+        if (!known && m_clocks.size() >= MaxClocks)
+        {
+            // make room: drop the clock which hasn't been heard of for the longest time
+            auto oldest = m_clocks.begin();
+
+            for (auto i = m_clocks.begin(); i != m_clocks.end(); ++i)
+            {
+                if (max(i->second.lastUpdateLocalNs, i->second.syncLocalNs) < max(oldest->second.lastUpdateLocalNs, oldest->second.syncLocalNs))
+                {
+                    oldest = i;
+                }
+            }
+            m_clocks.erase(oldest);
+        }
         auto& state = m_clocks[msg.clockId];
 
         if (msg.type == 0x0)

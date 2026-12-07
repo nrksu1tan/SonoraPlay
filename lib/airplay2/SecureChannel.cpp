@@ -49,6 +49,11 @@ namespace AirPlay2
 
     bool SecureChannel::Decrypt(const uint8_t* data, size_t len, string& plain)
     {
+        if (m_failed)
+        {
+            // the frame counters are out of sync after a failure: the channel can't be used anymore
+            return false;
+        }
         m_pending.insert(m_pending.end(), data, data + len);
 
         size_t pos = 0;
@@ -59,6 +64,8 @@ namespace AirPlay2
 
             if (n > MaxFrameSize)
             {
+                m_failed = true;
+                m_pending.clear();
                 return false;
             }
             if (m_pending.size() - pos < 2 + n + 16)
@@ -76,6 +83,8 @@ namespace AirPlay2
             if (!Crypto::ChaChaDecrypt(m_readKey.data(), nonce, frame, 2, frame + 2, n, frame + 2 + n, reinterpret_cast<uint8_t*>(&plain[offset])))
             {
                 plain.resize(offset);
+                m_failed = true;
+                m_pending.clear();
                 return false;
             }
             pos += 2 + n + 16;

@@ -24,6 +24,9 @@ namespace AirPlay2::Crypto
         using PKeyCtxPtr = unique_ptr<EVP_PKEY_CTX, PKeyCtxDeleter>;
         using MdCtxPtr = unique_ptr<EVP_MD_CTX, MdCtxDeleter>;
 
+        // the EVP update functions take the length as int
+        constexpr size_t MaxCipherLen = 0x7fffffff;
+
         Bytes RawPublicKey(EVP_PKEY* key)
         {
             size_t len = 32;
@@ -89,14 +92,18 @@ namespace AirPlay2::Crypto
         }
         for (const auto* part : parts)
         {
-            if (part && !part->empty())
+            if (part && !part->empty() && EVP_DigestUpdate(ctx.get(), part->data(), part->size()) != 1)
             {
-                EVP_DigestUpdate(ctx.get(), part->data(), part->size());
+                throw runtime_error("SHA-512 update failed");
             }
         }
         Bytes digest(SHA512_DIGEST_LENGTH);
         unsigned int len = 0;
-        EVP_DigestFinal_ex(ctx.get(), digest.data(), &len);
+
+        if (EVP_DigestFinal_ex(ctx.get(), digest.data(), &len) != 1 || len != SHA512_DIGEST_LENGTH)
+        {
+            throw runtime_error("SHA-512 final failed");
+        }
         return digest;
     }
 
@@ -122,6 +129,10 @@ namespace AirPlay2::Crypto
     bool ChaChaEncrypt(const uint8_t* key, const uint8_t* nonce12, const uint8_t* aad, size_t aadLen,
         const uint8_t* plain, size_t len, uint8_t* out, uint8_t* tag16)
     {
+        if (len > MaxCipherLen || aadLen > MaxCipherLen)
+        {
+            return false;
+        }
         CipherCtxPtr ctx{ EVP_CIPHER_CTX_new() };
         int outLen = 0;
 
@@ -150,6 +161,10 @@ namespace AirPlay2::Crypto
     bool ChaChaDecrypt(const uint8_t* key, const uint8_t* nonce12, const uint8_t* aad, size_t aadLen,
         const uint8_t* cipher, size_t len, const uint8_t* tag16, uint8_t* out)
     {
+        if (len > MaxCipherLen || aadLen > MaxCipherLen)
+        {
+            return false;
+        }
         CipherCtxPtr ctx{ EVP_CIPHER_CTX_new() };
         int outLen = 0;
 

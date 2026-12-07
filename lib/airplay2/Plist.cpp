@@ -1,5 +1,6 @@
 #include "airplay2/Plist.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -447,10 +448,14 @@ namespace AirPlay2
     class PlistReader
     {
     public:
+        // upper limit of decoded values (real plists have a few hundred at most):
+        // every value costs ~150 bytes, so this bounds the memory of a malicious plist
+        static constexpr uint64_t MaxNodes = 64 * 1024;
+
         PlistReader(const uint8_t* data, size_t len)
             : m_data{ data }
             , m_len{ len }
-            , m_nodeBudget{ 4 * static_cast<uint64_t>(len) + 64 }
+            , m_nodeBudget{ min<uint64_t>(4 * static_cast<uint64_t>(len) + 64, MaxNodes) }
             , m_byteBudget{ 4 * static_cast<uint64_t>(len) + 64 * 1024 }
         {
         }
@@ -696,7 +701,11 @@ namespace AirPlay2
                     {
                         return false;
                     }
-                    result.Set(key.AsString(), move(value));
+                    // appended directly: Set() searches the existing keys, which would make
+                    // a dictionary with many (distinct) keys quadratic; Get() returns the first
+                    // of duplicate keys
+                    result.m_keys.emplace_back(move(key.m_string));
+                    result.m_items.emplace_back(move(value));
                 }
                 return true;
             }

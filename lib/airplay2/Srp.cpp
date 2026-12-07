@@ -1,6 +1,7 @@
 #include "airplay2/Srp.h"
 
 #include <openssl/bn.h>
+#include <openssl/sha.h>
 #include <stdexcept>
 #include <cstring>
 
@@ -142,6 +143,10 @@ namespace AirPlay2
         const Group& grp = GetGroup();
         BnCtx ctx(BN_CTX_new());
 
+        if (!ctx || !grp.N)
+        {
+            throw bad_alloc();
+        }
         const Bn x = ComputeX(username, password, m_salt);
         m_impl->v = NewBn();
         BN_mod_exp(m_impl->v.get(), grp.g.get(), x.get(), grp.N.get(), ctx.get());
@@ -164,8 +169,18 @@ namespace AirPlay2
     bool SrpServer::VerifyClient(const Bytes& A, const Bytes& M1, Bytes& serverProof)
     {
         const Group& grp = GetGroup();
+
+        // A is a number modulo N (sent without padding), the proof a SHA-512 hash
+        if (A.empty() || A.size() > grp.len || M1.size() != SHA512_DIGEST_LENGTH)
+        {
+            return false;
+        }
         BnCtx ctx(BN_CTX_new());
 
+        if (!ctx)
+        {
+            throw bad_alloc();
+        }
         const Bn a = FromBytes(A);
         Bn check = NewBn();
 

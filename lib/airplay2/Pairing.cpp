@@ -2,6 +2,7 @@
 #include "airplay2/Srp.h"
 #include "airplay2/Tlv8.h"
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 
 using namespace std;
 
@@ -160,9 +161,21 @@ namespace AirPlay2
                 response = ErrorResponse(2, TlvError::Authentication);
                 return true;
             }
+            m_verifyShared.clear();
             m_verifyPeerPublic = *peerPublic;
             Crypto::X25519Generate(m_verifyPrivate, m_verifyPublic);
-            m_verifyShared = Crypto::X25519Shared(m_verifyPrivate, m_verifyPeerPublic);
+
+            try
+            {
+                m_verifyShared = Crypto::X25519Shared(m_verifyPrivate, m_verifyPeerPublic);
+            }
+            catch (const exception& e)
+            {
+                // e.g. a low order point (all-zero shared secret)
+                spdlog::warn("AirPlay2: pair-verify with an invalid public key: {}", e.what());
+                response = ErrorResponse(2, TlvError::Authentication);
+                return true;
+            }
 
             const Bytes id(m_deviceId.begin(), m_deviceId.end());
             const Bytes info = Concat({ &m_verifyPublic, &id, &m_verifyPeerPublic });

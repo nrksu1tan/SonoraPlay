@@ -42,6 +42,13 @@ namespace AirPlay2
     // difference a - b of two 23 bit sequence numbers of buffered audio (in the range [-2^22, 2^22))
     int32_t SeqDiff(uint32_t a, uint32_t b) noexcept;
 
+    // true if the peer of the connected socket has the IP address "host" (the RTSP client's address),
+    // which is only compared if it is a numeric IPv4 address
+    bool IsPeerAddress(const sockpp::socket& socket, const std::string& host) noexcept;
+
+    // waits up to "ms" milliseconds until the socket is readable (or has a pending connection)
+    bool WaitReadable(const sockpp::socket& socket, int ms) noexcept;
+
     // FLUSHBUFFERED requests are based on sequence numbers: RTP timestamps may jump arbitrarily
     // (e.g. when skipping to the next track) but the sequence numbers of the stream are continuous
     class FlushTracker
@@ -56,6 +63,9 @@ namespace AirPlay2
         void OnFrame(uint32_t seq) noexcept;
         bool Empty() const noexcept { return !m_immediateUntil.has_value() && m_deferred.empty(); }
         void Clear() noexcept;
+
+        // at most this many deferred flushes are pending (the oldest are dropped)
+        static constexpr size_t MaxDeferred = 64;
 
     private:
         struct Range
@@ -98,6 +108,11 @@ namespace AirPlay2
         uint16_t GetControlPort() const noexcept;
         static constexpr uint64_t AudioBufferSize = 8 * 1024 * 1024;
 
+        // upper limit of the (encoded) audio held in the queue and the history: a sender that
+        // respects "audioBufferSize" never gets close, a malicious one is throttled (buffered) or
+        // its oldest frames are dropped (realtime)
+        static constexpr size_t MaxBufferedBytes = 3 * AudioBufferSize;
+
         // SETRATEANCHORTIME
         void SetRateAnchor(double rate, std::optional<uint32_t> rtpTime, std::optional<int64_t> networkTimeNs, uint64_t clockId);
 
@@ -120,7 +135,11 @@ namespace AirPlay2
         std::string GetConnectionInfo() const override;
 
         // feeds a raw (encrypted) packet - exposed for testing
-        void OnPacket(const uint8_t* data, size_t len);
+        // returns false if the packet couldn't be decrypted
+        bool OnPacket(const uint8_t* data, size_t len);
+
+        // encoded audio held by the session (queue and history) - for testing
+        size_t GetBufferedBytes() const;
 
     protected:
         // IRtpRequestHandler (realtime data and control port)
@@ -128,12 +147,16 @@ namespace AirPlay2
 
     private:
         void RunBufferedReceiver() noexcept;
-        void ReadBufferedConnection(sockpp::tcp_socket& socket) noexcept;
+        void ReadBufferedConnection(sockpp::tcp_socket& socket);   // may throw (caught by RunBufferedReceiver)
         void RunPlayer() noexcept;
 
         void EnqueueFrame(AudioFrame&& frame);
         bool ShouldPlay() const noexcept;
         bool IsFlushed(const AudioFrame& frame) const noexcept;
+
+        // m_queue / m_history modifications which keep m_bufferedBytes up to date (m_mtx held)
+        void PopQueueFront() noexcept;
+        void RecountBufferedBytes() noexcept;
 
         // player thread helpers (called without holding m_mtx)
         bool StartOutput();
@@ -148,6 +171,8 @@ namespace AirPlay2
 
         std::unique_ptr<RtpEndpoint>        m_controlEndpoint;
         std::unique_ptr<RtpEndpoint>        m_realtimeEndpoint;
+        // m_realtimeEndpoint for the endpoint threads (the unique_ptr itself changes in Stop())
+        std::atomic<RtpEndpoint*>           m_realtimeEndpointPtr{ nullptr };
         std::unique_ptr<sockpp::tcp_acceptor> m_acceptor;
         uint16_t                            m_dataPort{ 0 };
 
@@ -160,6 +185,7 @@ namespace AirPlay2
         std::condition_variable             m_condSpace;
         std::deque<AudioFrame>              m_queue;
         std::deque<AudioFrame>              m_history;
+        size_t                              m_bufferedBytes{ 0 };   // payload bytes in m_queue, m_history and the frame being played
 
         // playback state (guarded by m_mtx)
         double                              m_rate{ 0. };

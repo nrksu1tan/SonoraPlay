@@ -9,6 +9,16 @@
 #include <cmath>
 #include <cstring>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#endif
+
 using namespace std;
 using namespace std::chrono_literals;
 
@@ -36,16 +46,6 @@ namespace AirPlay2
         int64_t TsDiff(uint32_t a, uint32_t b) noexcept
         {
             return static_cast<int32_t>(a - b);
-        }
-
-        bool WaitReadable(const sockpp::socket& socket, int ms) noexcept
-        {
-            const auto handle = socket.handle();
-            fd_set set;
-            FD_ZERO(&set);
-            FD_SET(handle, &set);
-            timeval tv{ ms / 1000, (ms % 1000) * 1000 };
-            return ::select(static_cast<int>(handle) + 1, &set, nullptr, nullptr, &tv) > 0;
         }
 
         int16_t ApplyGain(int16_t in, double gain, double& err) noexcept
@@ -87,6 +87,58 @@ namespace AirPlay2
             packet + 12, cipherLen, packet + 12 + cipherLen, frame.payload.data());
     }
 
+    bool WaitReadable(const sockpp::socket& socket, int ms) noexcept
+    {
+        const auto handle = socket.handle();
+#ifdef _WIN32
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(handle, &set);
+        timeval tv{ ms / 1000, (ms % 1000) * 1000 };
+        return ::select(0, &set, nullptr, nullptr, &tv) > 0;
+#else
+        // not select(): FD_SET writes out of bounds for descriptors >= FD_SETSIZE
+        if (handle < 0)
+        {
+            return false;
+        }
+        pollfd pfd{};
+        pfd.fd = handle;
+        pfd.events = POLLIN;
+        return ::poll(&pfd, 1, ms) > 0;
+#endif
+    }
+
+    bool IsPeerAddress(const sockpp::socket& socket, const string& host) noexcept
+    {
+        string ip = host;
+
+        // IPv4 mapped IPv6 address
+        if (ip.rfind("::ffff:", 0) == 0 || ip.rfind("::FFFF:", 0) == 0)
+        {
+            ip.erase(0, 7);
+        }
+        in_addr expected{};
+
+        if (ip.empty() || inet_pton(AF_INET, ip.c_str(), &expected) != 1)
+        {
+            // not an IPv4 address: nothing to compare with
+            return true;
+        }
+        sockaddr_storage addr{};
+        socklen_t addrLen = static_cast<socklen_t>(sizeof(addr));
+
+        if (::getpeername(socket.handle(), reinterpret_cast<sockaddr*>(&addr), &addrLen) != 0)
+        {
+            return false;
+        }
+        if (addr.ss_family != AF_INET)
+        {
+            return true;
+        }
+        return memcmp(&reinterpret_cast<const sockaddr_in*>(&addr)->sin_addr, &expected, sizeof(expected)) == 0;
+    }
+
     int32_t SeqDiff(uint32_t a, uint32_t b) noexcept
     {
         // sign extend the 23 bit difference
@@ -108,6 +160,11 @@ namespace AirPlay2
 
         if (SeqDiff(untilSeq, fromSeq) > 0)
         {
+            // every flush request adds a range which is checked for every frame: keep the list short
+            while (m_deferred.size() >= MaxDeferred)
+            {
+                m_deferred.pop_front();
+            }
             m_deferred.push_back({ fromSeq, untilSeq });
         }
     }
@@ -168,32 +225,43 @@ namespace AirPlay2
         {
             throw runtime_error("no audio decoder available");
         }
-        m_controlEndpoint = make_unique<RtpEndpoint>(this, m_params.clientID);
-
-        if (m_params.type == StreamType::Realtime)
+        try
         {
-            m_realtimeEndpoint = make_unique<RtpEndpoint>(this, m_params.clientID);
-            m_dataPort = m_realtimeEndpoint->GetPort();
+            m_controlEndpoint = make_unique<RtpEndpoint>(this, m_params.clientID);
 
-            // realtime audio doesn't wait for an anchor
-            m_rate = 1.;
-        }
-        else
-        {
-            m_acceptor = make_unique<sockpp::tcp_acceptor>();
-
-            if (!m_acceptor->open(sockpp::inet_address(static_cast<in_port_t>(0))))
+            if (m_params.type == StreamType::Realtime)
             {
-                throw runtime_error("could not open the buffered audio port");
+                m_realtimeEndpoint = make_unique<RtpEndpoint>(this, m_params.clientID);
+                m_realtimeEndpointPtr = m_realtimeEndpoint.get();
+                m_dataPort = m_realtimeEndpoint->GetPort();
+
+                // realtime audio doesn't wait for an anchor
+                m_rate = 1.;
             }
-            m_dataPort = sockpp::inet_address(m_acceptor->address()).port();
-            m_receiverThread = thread([this]() { RunBufferedReceiver(); });
-        }
-        m_playerThread = thread([this]()
+            else
             {
-                const SuspendInhibitor suspendInhibitor{ "ShairportQt", "Playing" };
-                RunPlayer();
-            });
+                m_acceptor = make_unique<sockpp::tcp_acceptor>();
+
+                if (!m_acceptor->open(sockpp::inet_address(static_cast<in_port_t>(0))))
+                {
+                    throw runtime_error("could not open the buffered audio port");
+                }
+                m_dataPort = sockpp::inet_address(m_acceptor->address()).port();
+                m_receiverThread = thread([this]() { RunBufferedReceiver(); });
+            }
+            m_playerThread = thread([this]()
+                {
+                    const SuspendInhibitor suspendInhibitor{ "ShairportQt", "Playing" };
+                    RunPlayer();
+                });
+        }
+        catch (...)
+        {
+            // the destructor isn't called: stop the endpoint threads (which call back into this object)
+            // and join the threads already started (a joinable std::thread would terminate the program)
+            Stop();
+            throw;
+        }
         spdlog::info("AirPlay2: {} audio session for {} on data port {}",
             m_params.type == StreamType::Realtime ? "realtime" : "buffered", m_params.clientID, m_dataPort);
     }
@@ -214,6 +282,7 @@ namespace AirPlay2
             m_cond.notify_all();
             m_condSpace.notify_all();
         }
+        m_realtimeEndpointPtr = nullptr;
         m_realtimeEndpoint.reset();
         m_controlEndpoint.reset();
 
@@ -244,7 +313,7 @@ namespace AirPlay2
 
     void Ap2AudioSession::OnRequest(RtpEndpoint* endpoint, unique_ptr<RtpPacket>&& packet)
     {
-        if (endpoint == m_realtimeEndpoint.get())
+        if (endpoint && endpoint == m_realtimeEndpointPtr.load())
         {
             // realtime packets: RTP header (version, payload type, 16-bit sequence number)
             OnPacket(packet->data(), packet->size());
@@ -253,14 +322,14 @@ namespace AirPlay2
         PutPacketToPool(move(packet));
     }
 
-    void Ap2AudioSession::OnPacket(const uint8_t* data, size_t len)
+    bool Ap2AudioSession::OnPacket(const uint8_t* data, size_t len)
     {
         AudioFrame frame;
 
         if (!DecryptAudioPacket(data, len, m_params.sharedKey, frame))
         {
             spdlog::debug("AirPlay2: failed to decrypt audio packet ({} bytes)", len);
-            return;
+            return false;
         }
         if (m_params.type == StreamType::Realtime)
         {
@@ -271,20 +340,56 @@ namespace AirPlay2
             frame.seq &= 0xffff;
         }
         EnqueueFrame(move(frame));
+        return true;
+    }
+
+    void Ap2AudioSession::PopQueueFront() noexcept
+    {
+        m_bufferedBytes -= min(m_bufferedBytes, m_queue.front().payload.size());
+        m_queue.pop_front();
+    }
+
+    void Ap2AudioSession::RecountBufferedBytes() noexcept
+    {
+        m_bufferedBytes = 0;
+
+        for (const auto* frames : { &m_queue, &m_history })
+        {
+            for (const auto& f : *frames)
+            {
+                m_bufferedBytes += f.payload.size();
+            }
+        }
+    }
+
+    size_t Ap2AudioSession::GetBufferedBytes() const
+    {
+        const lock_guard<mutex> guard(m_mtx);
+        return m_bufferedBytes;
     }
 
     void Ap2AudioSession::EnqueueFrame(AudioFrame&& frame)
     {
         unique_lock<mutex> lock(m_mtx);
+        const size_t size = frame.payload.size();
+
+        // (the queue may always take one frame if it's empty: the player can't make room otherwise)
+        const auto hasSpace = [this, size]()
+            {
+                return m_queue.empty() || (m_queue.size() < MaxQueuedFrames && m_bufferedBytes + size <= MaxBufferedBytes);
+            };
 
         if (m_params.type == StreamType::Buffered)
         {
             // backpressure: let TCP throttle the sender
-            m_condSpace.wait(lock, [this]() { return m_stop || m_queue.size() < MaxQueuedFrames; });
+            m_condSpace.wait(lock, [this, &hasSpace]() { return m_stop || hasSpace(); });
         }
-        else if (m_queue.size() >= MaxQueuedFrames)
+        else
         {
-            m_queue.pop_front();
+            while (!hasSpace())
+            {
+                PopQueueFront();
+            }
         }
         if (m_stop)
         {
@@ -314,6 +419,7 @@ namespace AirPlay2
         {
             m_queue.emplace_back(move(frame));
         }
+        m_bufferedBytes += size;
         m_cond.notify_all();
     }
 
@@ -344,6 +450,13 @@ namespace AirPlay2
                 {
                     continue;
                 }
+                if (!IsPeerAddress(socket, m_params.clientID))
+                {
+                    // only the sender of the session may connect: anyone else could block the port
+                    spdlog::warn("AirPlay2: rejected buffered audio connection from another host than {}", m_params.clientID);
+                    socket.close();
+                    continue;
+                }
                 spdlog::debug("AirPlay2: buffered audio connection established");
                 ReadBufferedConnection(socket);
                 spdlog::debug("AirPlay2: buffered audio connection closed");
@@ -355,7 +468,7 @@ namespace AirPlay2
         }
     }
 
-    void Ap2AudioSession::ReadBufferedConnection(sockpp::tcp_socket& socket) noexcept
+    void Ap2AudioSession::ReadBufferedConnection(sockpp::tcp_socket& socket)
     {
         vector<uint8_t> buffer;
         buffer.reserve(64 * 1024);
@@ -463,6 +576,7 @@ namespace AirPlay2
 
         m_queue.erase(remove_if(m_queue.begin(), m_queue.end(), isFlushed), m_queue.end());
         m_history.erase(remove_if(m_history.begin(), m_history.end(), isFlushed), m_history.end());
+        RecountBufferedBytes();
 
         // the sender may already have sent the end of the flushed range
         if (m_lastReceivedSeq.has_value())
@@ -491,6 +605,7 @@ namespace AirPlay2
             const lock_guard<mutex> guard(m_mtx);
             m_queue.clear();
             m_history.clear();
+            RecountBufferedBytes();
             m_restartPending = true;
             m_condSpace.notify_all();
             m_cond.notify_all();
@@ -746,7 +861,7 @@ namespace AirPlay2
 
                         while (!m_queue.empty() && TsBefore(m_queue.front().timestamp, m_anchorRtp))
                         {
-                            m_queue.pop_front();
+                            PopQueueFront();
                             ++skipped;
                         }
                         if (skipped > 0)
@@ -785,7 +900,7 @@ namespace AirPlay2
                         // drop frames which are already late
                         while (playAt < now && m_queue.size() > 1)
                         {
-                            m_queue.pop_front();
+                            PopQueueFront();
                             playAt = frameTime(m_queue.front());
                         }
                         silenceNs = max<int64_t>(playAt - now, 0);
@@ -818,12 +933,14 @@ namespace AirPlay2
                 }
                 else
                 {
+                    // the frame stays accounted in m_bufferedBytes while it's being played
                     AudioFrame frame = move(m_queue.front());
                     m_queue.pop_front();
                     m_condSpace.notify_all();
 
                     if (IsFlushed(frame))
                     {
+                        m_bufferedBytes -= min(m_bufferedBytes, frame.payload.size());
                         continue;
                     }
                     lock.unlock();
@@ -834,6 +951,7 @@ namespace AirPlay2
 
                     while (m_history.size() > MaxHistoryFrames)
                     {
+                        m_bufferedBytes -= min(m_bufferedBytes, m_history.front().payload.size());
                         m_history.pop_front();
                     }
                 }
@@ -858,6 +976,9 @@ namespace AirPlay2
                 {
                     lock.lock();
                 }
+                // a frame being played may have been dropped
+                RecountBufferedBytes();
+                m_condSpace.notify_all();
                 m_cond.wait_for(lock, 100ms);
             }
         }
