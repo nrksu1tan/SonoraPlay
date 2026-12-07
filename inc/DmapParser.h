@@ -41,6 +41,12 @@ public:
 	static const char* dmap_name_from_code(const char *code);
 	int dmap_parse(void* ctx, const char* buf, size_t len);
 
+	// maximum nesting of containers (the input is untrusted)
+	static constexpr int max_depth = 16;
+
+private:
+	int dmap_parse(void* ctx, const char* buf, size_t len, int depth);
+
 protected:
 	virtual void on_dict_start	(void* ctx, const char *code, const char* name) {}
 	virtual void on_dict_end	(void* ctx, const char *code, const char* name) {}

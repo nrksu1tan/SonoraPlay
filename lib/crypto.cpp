@@ -19,12 +19,24 @@
 #include <openssl/bio.h>
 #include <openssl/buffer.h>
 #include <openssl/aes.h>
+#include <openssl/rand.h>
 
 #endif
 
 namespace Crypto
 {
 #ifdef _WIN32
+
+std::vector<uint8_t> RandomBytes(size_t n)
+{
+    std::vector<uint8_t> result(n);
+
+    if (n && 0 != ::BCryptGenRandom(NULL, result.data(), static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+    {
+        throw std::runtime_error("failed to BCryptGenRandom");
+    }
+    return result;
+}
 
 static const std::string superSecretKey =   
                 "UlNBMwAIAAADAAAAAAEAAIAAAACAAAAAAQAB59dE8qLieItsH1WgjrcFRKj6eUWqi+bGLOX1HL3U"
@@ -196,6 +208,16 @@ public:
         }
         break;
         }
+
+        if (r)
+        {
+            // the second call returns the actual size
+            blobOut.resize(cbOutput);
+        }
+        else
+        {
+            blobOut.clear();
+        }
         return r;
     }
 
@@ -216,8 +238,10 @@ public:
 
         if (0 != ::BCryptSignHash(m_hKey, &pkcs1_paddingInfo, (PUCHAR)pbDataIn, cbDataIn, blobOut.data(), cbOutput, &cbOutput, BCRYPT_PAD_PKCS1))
         {
+            blobOut.clear();
             return false;
         }
+        blobOut.resize(cbOutput);
         return true;
     }
 
@@ -243,7 +267,11 @@ std::vector<uint8_t> Rsa::Sign(const std::vector<uint8_t>& input) const
     if (!input.empty())
     {
         const std::lock_guard<std::mutex> guard(m_mtx);
-        ((RsaInternal*)m_handle)->Sign(NULL, input.data(), static_cast<ULONG>(input.size()), output);
+
+        if (!((RsaInternal*)m_handle)->Sign(NULL, input.data(), static_cast<ULONG>(input.size()), output))
+        {
+            output.clear();
+        }
     }
     return output;
 }
@@ -255,7 +283,12 @@ std::vector<uint8_t> Rsa::Decrypt(const std::vector<uint8_t>& input) const
     if (!input.empty())
     {
         const std::lock_guard<std::mutex> guard(m_mtx);
-        ((RsaInternal*)m_handle)->Crypt(RsaInternal::cryptMode::decrypt_oaep, input.data(), static_cast<ULONG>(input.size()), output, BCRYPT_SHA1_ALGORITHM);
+
+        // a failed decryption must not result in a (partial) key: the caller treats an empty key as "unencrypted"
+        if (!((RsaInternal*)m_handle)->Crypt(RsaInternal::cryptMode::decrypt_oaep, input.data(), static_cast<ULONG>(input.size()), output, BCRYPT_SHA1_ALGORITHM))
+        {
+            output.clear();
+        }
     }
     return output;
 }
@@ -358,6 +391,17 @@ static const char superSecretKey[] =
                 "2gG0N5hvJpzwwhbhXqFKA4zaaSrw622wDniAK5MlIE0tIAKKP4yxNGjoD2QYjhBGuhvkWKY=\n"
                 "-----END RSA PRIVATE KEY-----";
 
+std::vector<uint8_t> RandomBytes(size_t n)
+{
+    std::vector<uint8_t> result(n);
+
+    if (n && RAND_bytes(result.data(), static_cast<int>(n)) != 1)
+    {
+        throw std::runtime_error("RAND_bytes failed");
+    }
+    return result;
+}
+
 Rsa::Rsa()
 {
     BIO* bmem = BIO_new_mem_buf(superSecretKey, -1);
@@ -390,8 +434,10 @@ std::vector<uint8_t> Rsa::Sign(const std::vector<uint8_t>& input) const
         const std::lock_guard<std::mutex> guard(m_mtx);
 
         output.resize(RSA_size((RSA*)m_handle));
-        output.resize(RSA_private_encrypt(static_cast<int>(input.size()), input.data(), output.data(), (RSA*)m_handle,
-                                        RSA_PKCS1_PADDING));
+        const int size = RSA_private_encrypt(static_cast<int>(input.size()), input.data(), output.data(), (RSA*)m_handle,
+                                        RSA_PKCS1_PADDING);
+        // -1 on failure
+        output.resize(size > 0 ? static_cast<size_t>(size) : 0);
     }
     return output;
 }
@@ -400,13 +446,16 @@ std::vector<uint8_t> Rsa::Decrypt(const std::vector<uint8_t>& input) const
 {
     std::vector<uint8_t> output;
 
-    if (!input.empty())
+    // RSA_private_decrypt requires the input to fit into the key
+    if (!input.empty() && input.size() <= static_cast<size_t>(RSA_size((RSA*)m_handle)))
     {
         const std::lock_guard<std::mutex> guard(m_mtx);
 
         output.resize(RSA_size((RSA*)m_handle));
-        output.resize(RSA_private_decrypt(static_cast<int>(input.size()), input.data(), output.data(), (RSA*)m_handle,
-                                        RSA_PKCS1_OAEP_PADDING));
+        const int size = RSA_private_decrypt(static_cast<int>(input.size()), input.data(), output.data(), (RSA*)m_handle,
+                                        RSA_PKCS1_OAEP_PADDING);
+        // -1 on failure
+        output.resize(size > 0 ? static_cast<size_t>(size) : 0);
     }
     return output;
 }
@@ -425,10 +474,13 @@ Aes::Aes(const std::vector<uint8_t>& key)
         {
             throw std::bad_alloc();
         }
-        const int result = AES_set_decrypt_key(key.data(), key.size() * 8, static_cast<AES_KEY*>(m_handle));
+        const int result = AES_set_decrypt_key(key.data(), static_cast<int>(key.size() * 8), static_cast<AES_KEY*>(m_handle));
 
         if (0 != result)
         {
+            // the destructor isn't called if the constructor throws
+            free(m_handle);
+            m_handle = nullptr;
             throw std::runtime_error("failed to create AES key");
         }
     }

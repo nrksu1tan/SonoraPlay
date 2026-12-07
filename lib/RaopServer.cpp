@@ -10,8 +10,10 @@
 #include <cmath>
 
 // several connections may be open at the same time (e.g. AirPlay 2 senders keep their connection open
-// and probe with additional connections); the request handling itself is serialized by m_mtxRequest
-#define CPPHTTPLIB_THREAD_POOL_COUNT 8
+// and probe with additional connections); the request handling itself is serialized by m_mtxRequest.
+// An open connection occupies its worker thread, there are more threads than MaxConnections,
+// so that further connections are rejected right away instead of waiting for a thread
+#define CPPHTTPLIB_THREAD_POOL_COUNT 20
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include "httplib/httplib_raop.h"
 
@@ -27,16 +29,118 @@
 using namespace std;
 using namespace literals;
 
-static bool DigestOk(const httplib::Request& request, const string& password);
+static bool DigestOk(const httplib::Request& request, const string& password, const string& nonce, const string& realm, bool& stale);
 
 namespace
 {
+	// connection limits (the RTSP port is reachable by anyone on the LAN); each connection may hold
+	// an AirPlay 2 event thread and listening socket and a session with several threads
+	constexpr size_t	MaxConnections = 16;
+	constexpr size_t	MaxConnectionsPerAddress = 6;
+	// idle timeouts [s]: an AirPlay 2 sender posts /feedback every 2 s while streaming, an AirPlay 1
+	// sender may send nothing for a long time, so its connection is kept as long as its session is active
+	constexpr time_t	IdleTimeoutAirPlay2 = 60;
+	constexpr time_t	IdleTimeoutWithoutSession = 300;
+	constexpr size_t	MaxPayloadLength = 16 * 1024 * 1024;	// artwork (SET_PARAMETER image/*) may have several MB
+
 	// state of one RTSP connection
 	struct ConnectionState
 	{
 		std::shared_ptr<AirPlay2::Connection>	airPlay2;
 		bool									airPlay1Session{ false }; // ANNOUNCE or SETUP (AirPlay 1) seen
+		std::weak_ptr<IAudioSession>			airPlay1Decoder;          // AirPlay 1 session set up on this connection
+		std::string								nonce;                    // digest authentication nonce of this connection
 	};
+
+	// true if the connection owns the audio session (i.e. it has set it up); the caller holds m_mtxDecoder
+	bool OwnsSession(const shared_ptr<ConnectionState>& state, const shared_ptr<IAudioSession>& decoder)
+	{
+		if (!state || !decoder)
+		{
+			return false;
+		}
+		if (state->airPlay1Decoder.lock() == decoder)
+		{
+			return true;
+		}
+		return state->airPlay2 && state->airPlay2->Session() == decoder;
+	}
+
+	// calls fn for each non-empty line (no regular expressions on untrusted input)
+	template <typename F>
+	void ForEachLine(const string& text, F&& fn)
+	{
+		size_t pos = 0;
+
+		while (pos < text.size())
+		{
+			size_t eol = text.find_first_of("\r\n", pos);
+
+			if (eol == string::npos)
+			{
+				eol = text.size();
+			}
+			if (eol > pos)
+			{
+				fn(text.substr(pos, eol - pos));
+			}
+			pos = eol + 1;
+		}
+	}
+
+	// splits "key: value", returns false if the key or the value is empty
+	bool SplitKeyValue(const string& line, string& key, string& value)
+	{
+		const auto colon = line.find(':');
+
+		if (colon == string::npos)
+		{
+			return false;
+		}
+		key = line.substr(0, colon);
+		value = line.substr(colon + 1);
+
+		Trim(key, " \t"s);
+		Trim(value, " \t"s);
+
+		return !key.empty() && !value.empty();
+	}
+
+	// "start/current/end" RTP timestamps of a progress parameter
+	bool ParseProgress(const string& s, uint64_t (&values)[3])
+	{
+		size_t count = 0;
+		size_t i = 0;
+
+		while (i < s.size() && count < 3)
+		{
+			if (!isdigit(static_cast<unsigned char>(s[i])))
+			{
+				++i;
+				continue;
+			}
+			uint64_t value = 0;
+
+			for (; i < s.size() && isdigit(static_cast<unsigned char>(s[i])); ++i)
+			{
+				if (value > (numeric_limits<uint64_t>::max() - 9) / 10)
+				{
+					return false;
+				}
+				value = value * 10 + static_cast<uint64_t>(s[i] - '0');
+			}
+			values[count++] = value;
+		}
+		return count == 3;
+	}
+
+	int ClampToInt(uint64_t value)
+	{
+		// leave headroom for adding the elapsed time (see GetProgress)
+		constexpr uint64_t maxValue = static_cast<uint64_t>(numeric_limits<int>::max() / 2);
+
+		return static_cast<int>(min(value, maxValue));
+	}
 
 	// AirPlay 2 encrypted control channel
 	class EncryptedFilter : public httplib::StreamFilter
@@ -49,6 +153,12 @@ namespace
 
 		ssize_t read(httplib::Stream& raw, char* ptr, size_t size) override
 		{
+			// after a decryption (authentication) failure the channel is unusable:
+			// the read fails, so the connection gets closed
+			if (m_failed)
+			{
+				return -1;
+			}
 			while (m_plain.size() == m_offset)
 			{
 				m_plain.clear();
@@ -64,6 +174,9 @@ namespace
 				if (!m_channel.Decrypt(reinterpret_cast<const uint8_t*>(buffer), static_cast<size_t>(n), m_plain))
 				{
 					spdlog::error("AirPlay2: failed to decrypt the control channel");
+					m_failed = true;
+					m_plain.clear();
+					m_offset = 0;
 					return -1;
 				}
 			}
@@ -95,10 +208,11 @@ namespace
 
 		bool has_buffered_data() const override
 		{
-			return m_offset < m_plain.size();
+			return !m_failed && m_offset < m_plain.size();
 		}
 
 	private:
+		bool					m_failed{ false };
 		AirPlay2::SecureChannel	m_channel;
 		string					m_plain;
 		size_t					m_offset{ 0 };
@@ -210,7 +324,8 @@ SharedPtr<IValueCollection> RaopServer::GetClient(const string& remoteAddr, bool
 		// insert new client into our collection
 		VariantValue::Key(remoteAddr).Set(m_clients, client.value());
 	}
-	return move(client.value());
+	// an unknown client results in an invalid pointer (instead of std::bad_optional_access)
+	return client.has_value() ? move(client.value()) : SharedPtr<IValueCollection>{};
 }
 
 bool RaopServer::RemoveClient(const string& remoteAddr) noexcept
@@ -399,6 +514,8 @@ string RaopServer::GetConnectionInfo() const noexcept
 bool RaopServer::EnableServer(bool enable) noexcept
 {
 	m_serviceDisabled = !enable;
+
+	const shared_lock<shared_mutex> guard(m_mtxDecoder);
 	return !!m_decoder;
 }
 
@@ -408,11 +525,11 @@ void RaopServer::Run() noexcept
 	bool browseStop = false;
 	condition_variable browseCondition;
 	thread browseThread;
-	
+	// declared outside of the try block: the browse thread uses it until it's joined below
+	bool browseForce = false;
+
 	try
 	{
-		bool browseForce = false;
-	
 		browseThread = thread([&]() noexcept {
 			unique_lock<mutex> guard{ browseMutex };
 
@@ -547,8 +664,14 @@ void RaopServer::Run() noexcept
 		});
 		spdlog::info("Started Raop Browser");
 
-		// keep alive forever (lifetime is being controled by client)
+		// unlimited number of requests per connection; a new connection has to start its first request within a few
+		// seconds, afterwards it's closed when it has been idle for its idle timeout (IdleTimeoutWithoutSession by default),
+		// except while it owns an active AirPlay 1 session (lifetime is being controlled by the client)
 		m_srvHttp->set_keep_alive_max_count(numeric_limits<size_t>::max());
+		m_srvHttp->set_keep_alive_timeout(IdleTimeoutWithoutSession);
+		m_srvHttp->set_payload_max_length(MaxPayloadLength);
+		m_srvHttp->set_max_connections(MaxConnections);
+		m_srvHttp->set_max_connections_per_address(MaxConnectionsPerAddress);
 
 		// setup "get" handler for http
 		m_srvHttp->Get(".+"s, [&](const httplib::Request& request, httplib::Response& response)
@@ -638,6 +761,9 @@ void RaopServer::Run() noexcept
 								{
 									// the response is sent unencrypted, everything afterwards is encrypted
 									request.connection->pending_filter = make_shared<EncryptedFilter>(AirPlay2::SecureChannel::ForControl(secret));
+
+									// a paired AirPlay 2 sender: posts /feedback every 2 s while streaming
+									request.connection->idle_timeout_sec = IdleTimeoutAirPlay2;
 								}
 								return;
 							}
@@ -650,7 +776,8 @@ void RaopServer::Run() noexcept
 
 						const auto challenge = Base64::Decode(strChallenge);
 
-						if (!challenge.empty())
+						// the challenge has 16 bytes (the signed data must fit into 64 bytes)
+						if (!challenge.empty() && challenge.size() <= 32)
 						{
 							const auto hwAddr = VariantValue::Key("HWaddress").Get<vector<uint8_t>>(m_config);
 
@@ -676,36 +803,45 @@ void RaopServer::Run() noexcept
 					}
 					auto hasPassword = VariantValue::Key("HasPassword").TryGet<bool>(m_config);
 
-					if (hasPassword.has_value() && hasPassword.value())
+					// the TEARDOWN which is synthesized when a connection has been closed carries no credentials
+					// (it can't be sent by a client): it must be able to end the connection's session
+					if (hasPassword.has_value() && hasPassword.value() && !request.connection_closed_request)
 					{
 						auto password = VariantValue::Key("Password").TryGet<string>(m_config);
 
 						if (password.has_value())
 						{
-							const auto client = GetClient(request.remote_addr, true);
-							auto nonceDigest = VariantValue::Key("Nonce").TryGet<string>(client);
+							const string realm = VariantValue::Key("APname").Get<string>(m_config);
+							bool stale = false;
 
-							if (!nonceDigest.has_value() || !DigestOk(request, password.value()))
+							// the nonce is issued per connection (a captured response can't be replayed on another connection)
+							if (!connectionState || connectionState->nonce.empty() ||
+								!DigestOk(request, password.value(), connectionState->nonce, realm, stale))
 							{
-								if (!nonceDigest.has_value())
+								string nonce = EncodeToHex(Crypto::RandomBytes(16), true);
+
+								if (connectionState)
 								{
-									char nonce[20];
-
-									for (long i = 0; i < 20; ++i)
+									if (connectionState->nonce.empty())
 									{
-										nonce[i] = 'A' + static_cast<char>(CreateRand(25));
+										connectionState->nonce = nonce;
 									}
-									string strNonceDigest = httplib::detail::MD5_EX({ nonce, 20 }, true);
-
-									VariantValue::Key("Nonce").Set(client, strNonceDigest);
-									nonceDigest = move(strNonceDigest);
+									else
+									{
+										nonce = connectionState->nonce;
+									}
 								}
-								const auto wwwAuthenticate = "Digest realm=\""s
-									+ VariantValue::Key("APname").Get<string>(m_config)
+								auto wwwAuthenticate = "Digest realm=\""s
+									+ realm
 									+ "\", nonce=\""s
-									+ nonceDigest.value()
+									+ nonce
 									+ "\""s;
 
+								if (stale)
+								{
+									// correct credentials, but for another nonce: the client may retry without asking the user
+									wwwAuthenticate += ", stale=true"s;
+								}
 								response.set_header("WWW-Authenticate"s, wwwAuthenticate);
 								response.status = 401; // "Unauthorized"
 								return;
@@ -744,6 +880,17 @@ void RaopServer::Run() noexcept
 					}
 					else if (request.method == "SET_PARAMETER"s)
 					{
+						// only the connection which has set up the current session may change it
+						// (the volume is also accepted if there's no session at all)
+						bool hasSession = false;
+						bool ownsSession = false;
+						{
+							const shared_lock<shared_mutex> guard(m_mtxDecoder);
+
+							hasSession = !!m_decoder;
+							ownsSession = OwnsSession(connectionState, m_decoder);
+						}
+
 						// we need a content-type
 						if (request.has_header("content-type"s))
 						{
@@ -755,7 +902,12 @@ void RaopServer::Run() noexcept
 							{
 								// title info (album, track and artist)
 								// https://openairplay.github.io/airplay-spec/audio/metadata.html
-								if (!request.body.empty() && m_raopEvents)
+								if (!ownsSession)
+								{
+									spdlog::debug("ignoring metadata of {}: not the owner of the session", request.remote_addr);
+									response.status = 455; // Method Not Valid in This State
+								}
+								else if (!request.body.empty() && m_raopEvents)
 								{
 									DmapInfo dmapInfo;
 
@@ -776,91 +928,88 @@ void RaopServer::Run() noexcept
 							}
 							else if (contentType == "text/parameters"s)
 							{
-								// progress- and/or volume-information
-								if (!request.body.empty())
-								{
-									map<string, string, httplib::detail::ci> mapKeyValue;
+								// progress- and/or volume-information ("key: value" lines)
+								map<string, string, httplib::detail::ci> mapKeyValue;
 
-									ParseRegEx(request.body, "[^[:space:]:]+[:space:]*:[^\r\n]+[\r\n]*"s
-										, [&mapKeyValue](string s) -> bool
-										{
-											string strLeft;
-											string strRight;
-
-											if (!ParseRegEx(s, "[^[:space:]:]+"s, [&strLeft](string t) -> bool
-												{
-													strLeft = move(t);
-													return false;
-												}))
-											{
-												return false;
-											}
-											if (!ParseRegEx(s, ":[^\r\n]+"s, [&strRight](string t) -> bool
-												{
-													Trim(t, " \t\r\n:"s);
-													strRight = move(t);
-													return false;
-												}))
-											{
-												return false;
-											}
-											mapKeyValue[strLeft] = move(strRight);
-											return true;
-										});
-
-									if (!mapKeyValue.empty())
+								ForEachLine(request.body, [&mapKeyValue](const string& line)
 									{
-										auto i = mapKeyValue.find("volume"s);
+										string key;
+										string value;
 
-										if (i != mapKeyValue.end())
+										if (SplitKeyValue(line, key, value))
 										{
-											const Variant varVolume = i->second;
-											const double volVal = VariantValue::Get<double>(varVolume);
-											const int64_t volume = std::llround(volVal * 1000.);
+											mapKeyValue[key] = move(value);
+										}
+									});
 
-											VariantValue::Key("Volume").Set(m_config, volume);
+								auto i = mapKeyValue.find("volume"s);
+
+								if (i != mapKeyValue.end())
+								{
+									if (hasSession && !ownsSession)
+									{
+										spdlog::debug("ignoring volume of {}: not the owner of the session", request.remote_addr);
+										response.status = 455; // Method Not Valid in This State
+									}
+									else
+									{
+										const Variant varVolume = i->second;
+										const double volVal = VariantValue::Get<double>(varVolume);
+
+										// llround of NaN/inf is undefined
+										if (!std::isfinite(volVal))
+										{
+											response.status = 400; // Bad Request
 										}
 										else
 										{
-											i = mapKeyValue.find("progress"s);
+											// -144 (mute) ... 0 dB
+											const int64_t volume = std::llround(std::clamp(volVal, -144., 0.) * 1000.);
 
-											if (i != mapKeyValue.end())
+											VariantValue::Key("Volume").Set(m_config, volume);
+										}
+									}
+								}
+								else
+								{
+									i = mapKeyValue.find("progress"s);
+
+									if (i != mapKeyValue.end())
+									{
+										uint64_t progressValues[3]{};
+
+										if (!ownsSession)
+										{
+											spdlog::debug("ignoring progress of {}: not the owner of the session", request.remote_addr);
+											response.status = 455; // Method Not Valid in This State
+										}
+										else if (ParseProgress(i->second, progressValues))
+										{
+											uint64_t start = progressValues[0];
+											uint64_t curr = progressValues[1];
+											const uint64_t end = progressValues[2];
+
+											if (end >= start)
 											{
-												vector<uint64_t> listProgressValues;
-												listProgressValues.reserve(3);
-
-												ParseRegEx(i->second, "[\\d]+"s, [&listProgressValues](const string& s) -> bool
-													{
-														listProgressValues.emplace_back(std::strtoull(s.c_str(), nullptr, 10));
-														return true;
-													});
-
-												if (listProgressValues.size() >= 3)
+												// obviously set wrongly by some Apps (e.g. Soundcloud)
+												if (start > curr)
 												{
-													uint64_t start = listProgressValues[0];
-													uint64_t curr = listProgressValues[1];
-													uint64_t end = listProgressValues[2];
+													std::swap(start, curr);
+												}
+												if (curr <= end)
+												{
+													const lock_guard<shared_mutex> guard(m_mtxDecoder);
 
-													if (end >= start)
+													if (m_decoder)
 													{
-														// obviously set wrongly by some Apps (e.g. Soundcloud) 
-														if (start > curr)
+														const uint64_t samplingFreq = m_decoder->GetSamplingFreq();
+
+														if (samplingFreq > 0)
 														{
-															std::swap(start, curr);
-														}
-														if (curr <= end)
-														{
-															const lock_guard<shared_mutex> guard(m_mtxDecoder);
+															m_duration = ClampToInt((end - start) / samplingFreq);
+															m_position = ClampToInt((curr - start) / samplingFreq);
 
-															if (m_decoder)
-															{
-																const uint64_t samplingFreq = m_decoder->GetSamplingFreq();
-
-																m_duration = (int)((end - start) / samplingFreq);
-																m_position = (int)((curr - start) / samplingFreq);
-
-																m_decoder->ResetProgess();
-															}
+															m_decoder->ResetProgess();
 														}
 													}
 												}
@@ -872,7 +1021,12 @@ void RaopServer::Run() noexcept
 							else if (contentType.length() > 6 && contentType.substr(0, 6) == "image/"s)
 							{
 								// the content is an image
-								if (m_raopEvents)
+								if (!ownsSession)
+								{
+									spdlog::debug("ignoring image of {}: not the owner of the session", request.remote_addr);
+									response.status = 455; // Method Not Valid in This State
+								}
+								else if (m_raopEvents)
 								{
 									string imageType = ToUpper(contentType.substr(6));
 
@@ -905,61 +1059,56 @@ void RaopServer::Run() noexcept
 					}
 					else if (request.method == "ANNOUNCE"s)
 					{
+						map<string, string, httplib::detail::ci> mapKeyValue;
+						string clientInfo;
+
+						// SDP: "a=<attribute>:<value>" and "i=<session information>" lines
+						ForEachLine(request.body, [&mapKeyValue, &clientInfo](string line)
+							{
+								Trim(line, " \t"s);
+
+								if (line.size() < 2 || line[1] != '=')
+								{
+									return;
+								}
+								if (line[0] == 'a')
+								{
+									string key;
+									string value;
+
+									if (SplitKeyValue(line.substr(2), key, value))
+									{
+										mapKeyValue[key] = move(value);
+									}
+								}
+								else if (line[0] == 'i' && clientInfo.empty())
+								{
+									clientInfo = line.substr(2);
+									Trim(clientInfo, " \t"s);
+								}
+							});
+
+						// an encryption key which can't be decrypted must not result in an unencrypted session
+						const string rsaaeskey = mapKeyValue["rsaaeskey"s];
+						const auto aesIV = Base64::Decode(mapKeyValue["aesiv"s]);
+						vector<uint8_t> aesKey;
+
+						if (!rsaaeskey.empty())
+						{
+							aesKey = m_rsa->Decrypt(Base64::Decode(rsaaeskey));
+
+							if (aesKey.size() != 16 || aesIV.size() != 16)
+							{
+								spdlog::error("ANNOUNCE of {} with invalid encryption parameters (key: {} bytes, iv: {} bytes)",
+									request.remote_addr, aesKey.size(), aesIV.size());
+								response.status = 400; // Bad Request
+								return;
+							}
+						}
 						if (connectionState)
 						{
 							connectionState->airPlay1Session = true;
 						}
-						map<string, string, httplib::detail::ci> mapKeyValue;
-
-						ParseRegEx(request.body, "a[:space:]*=[:space:]*[^[:space:]:]+[:space:]*:[^\r\n]+[\r\n]+"s
-							, [&mapKeyValue](string s) -> bool
-							{
-								string strLeft;
-								string strRight;
-
-								const auto eq = s.find('=');
-
-								if (eq == string::npos)
-								{
-									return false;
-								}
-								const auto item = s.substr(eq + 1);
-
-								if (!ParseRegEx(item, "[^[:space:]:]+"s, [&strLeft](string t) -> bool
-									{
-										strLeft = move(t);
-										return false;
-									}))
-								{
-									return false;
-								}
-								if (!ParseRegEx(item, ":[^\r\n]+"s, [&strRight](string t) -> bool
-									{
-										Trim(t, " \t\r\n:"s);
-										strRight = move(t);
-										return false;
-									}))
-								{
-									return false;
-								}
-								mapKeyValue[strLeft] = move(strRight);
-								return true;
-							});
-
-						string clientInfo;
-						ParseRegEx(request.body, "i[:space:]*=[^\r\n]+"s
-							, [&clientInfo](string s) -> bool
-							{
-								const auto eq = s.find('=');
-
-								if (eq != string::npos)
-								{
-									clientInfo = s.substr(eq + 1);
-									Trim(clientInfo, " \t\r\n"s);
-								}
-								return false;
-							});
-
 						auto client = GetClient(request.remote_addr, true);
 
 						if (!clientInfo.empty())
@@ -976,8 +1125,8 @@ void RaopServer::Run() noexcept
 									}, request.remote_addr)));
 						}
 						VariantValue::Key("fmtp").Set(client, mapKeyValue["fmtp"s]);
-						VariantValue::Key("aesiv").Set(client, Base64::Decode(mapKeyValue["aesiv"s]));
-						VariantValue::Key("rsaaeskey").Set(client, m_rsa->Decrypt(Base64::Decode(mapKeyValue["rsaaeskey"s])));
+						VariantValue::Key("aesiv").Set(client, aesIV);
+						VariantValue::Key("rsaaeskey").Set(client, aesKey);
 
 						if (request.has_header("Active-Remote"s))
 						{
@@ -990,90 +1139,121 @@ void RaopServer::Run() noexcept
 					}
 					else if (request.method == "SETUP"s)
 					{
+						auto client = GetClient(request.remote_addr);
+
+						if (!client.IsValid())
+						{
+							// SETUP without ANNOUNCE
+							response.status = 455; // Method Not Valid in This State
+							return;
+						}
 						if (connectionState)
 						{
 							connectionState->airPlay1Session = true;
 						}
-						auto client = GetClient(request.remote_addr);
+						const string transportRequested = request.get_header_value("transport"s);
 
-						if (client.IsValid())
+						ParseRegEx(transportRequested, "control_port=[\\d]+"s, [&](string s) -> bool
+							{
+								const int port = stoi(s.substr(strlen("control_port=")));
+
+								if (port <= 65535)
+								{
+									VariantValue::Key("control_port").Set(client, port);
+								}
+								return false;
+							});
+						ParseRegEx(transportRequested, "timing_port=[\\d]+"s, [&](string s) -> bool
+							{
+								const int port = stoi(s.substr(strlen("timing_port=")));
+
+								if (port <= 65535)
+								{
+									VariantValue::Key("timing_port").Set(client, port);
+								}
+								return false;
+							});
+
+						if (m_serviceDisabled)
 						{
-							const string transportRequested = request.get_header_value("transport"s);
+							response.status = 503; // Service Unavailable
+							return;
+						}
 
-							ParseRegEx(transportRequested, "control_port=[\\d]+"s, [&](string s) -> bool
-								{
-									VariantValue::Key("control_port").Set(client, stoi(s.substr(strlen("control_port="))));
-									return false;
-								});
-							ParseRegEx(transportRequested, "timing_port=[\\d]+"s, [&](string s) -> bool
-								{
-									VariantValue::Key("timing_port").Set(client, stoi(s.substr(strlen("timing_port="))));
-									return false;
-								});
+						if (m_raopEvents)
+						{
+							auto dacpID = request.get_header_value("DACP-ID"s);
 
-							if (m_serviceDisabled)
+							if (!dacpID.empty())
 							{
-								response.status = 503; // Service Unavailable
-								return;
+								const auto activeRemote = request.get_header_value("Active-Remote"s);
+								DacpID currentDacpID{ HexToInteger(dacpID), m_hostName, request.remote_addr, activeRemote, 0 };
+								{
+									const lock_guard<mutex> dacpGuard(m_mtxDacp);
+									m_lastDacp = dacpID + "|"s + activeRemote + "|"s + request.remote_addr;
+								}
+								m_raopEvents->OnSetCurrentDacpID(move(currentDacpID));
 							}
-
-							if (m_raopEvents)
+							else
 							{
-								auto dacpID = request.get_header_value("DACP-ID"s);
+								spdlog::debug("no DACP-ID");
+							}
+						}
+						const lock_guard<shared_mutex> guard(m_mtxDecoder);
 
-								if (!dacpID.empty())
+						if (m_decoder)
+						{
+							m_decoder->Flush();
+							StopSession(m_decoder);
+							m_decoder.reset();
+						}
+
+						try
+						{
+							auto hairTunes = make_shared<HairTunes>(m_config, move(client));
+							assert(!client.IsValid());
+							m_decoder = hairTunes;
+
+							if (connectionState)
+							{
+								// this connection owns the session
+								connectionState->airPlay1Decoder = hairTunes;
+
+								if (request.connection)
 								{
-									const auto activeRemote = request.get_header_value("Active-Remote"s);
-									DacpID currentDacpID{ HexToInteger(dacpID), m_hostName, request.remote_addr, activeRemote, 0 };
+									// iTunes/iOS may send nothing on RTSP for a long time while playing (or paused):
+									// keep the idle connection as long as it owns the active session
+									const weak_ptr<ConnectionState> weakState = connectionState;
+
+									request.connection->keep_idle = [this, weakState]() -> bool
 									{
-										const lock_guard<mutex> dacpGuard(m_mtxDacp);
-										m_lastDacp = dacpID + "|"s + activeRemote + "|"s + request.remote_addr;
-									}
-									m_raopEvents->OnSetCurrentDacpID(move(currentDacpID));
-								}
-								else
-								{
-									spdlog::debug("no DACP-ID");
+										const shared_lock<shared_mutex> decoderGuard(m_mtxDecoder);
+										return OwnsSession(weakState.lock(), m_decoder);
+									};
 								}
 							}
-							const lock_guard<shared_mutex> guard(m_mtxDecoder);
+							const unsigned int serverPort = hairTunes->GetServerPort();
+							const unsigned int controlPort = hairTunes->GetControlPort();
+							const unsigned int timingPort = hairTunes->GetTimingPort();
 
-							if (m_decoder)
-							{
-								m_decoder->Flush();
-								StopSession(m_decoder);
-								m_decoder.reset();
-							}
+							const string transportResponse =
+								"RTP/AVP/UDP;unicast;mode=record;server_port="s +
+								to_string(serverPort) +
+								";control_port="s +
+								to_string(controlPort) +
+								";timing_port="s +
+								to_string(timingPort);
 
-							try
-							{
-								auto hairTunes = make_shared<HairTunes>(m_config, move(client));
-								assert(!client.IsValid());
-								m_decoder = hairTunes;
+							response.set_header("Transport"s, transportResponse);
+							response.set_header("Session"s, "DEADBEEF"s);
+						}
+						catch (const exception& e)
+						{
+							spdlog::error("failed to setup decoder: {}", e.what());
+							response.status = 503; // Service Unavailable
 
-								const unsigned int serverPort = hairTunes->GetServerPort();
-								const unsigned int controlPort = hairTunes->GetControlPort();
-								const unsigned int timingPort = hairTunes->GetTimingPort();
-
-								const string transportResponse =
-									"RTP/AVP/UDP;unicast;mode=record;server_port="s +
-									to_string(serverPort) +
-									";control_port="s +
-									to_string(controlPort) +
-									";timing_port="s +
-									to_string(timingPort);
-
-								response.set_header("Transport"s, transportResponse);
-								response.set_header("Session"s, "DEADBEEF"s);
-							}
-							catch (const exception& e)
-							{
-								spdlog::error("failed to setup decoder: {}", e.what());
-								response.status = 503; // Service Unavailable
-
-								// cleanup
-								m_decoder.reset();
-							}
+							// cleanup
+							m_decoder.reset();
 						}
 					}
 					else if (request.method == "FLUSH"s)
@@ -1087,7 +1267,7 @@ void RaopServer::Run() noexcept
 
 							ParseRegEx(rtpInfo, "seq=\\d+"s, [&flushSeq](const string s) -> bool
 								{
-									flushSeq = static_cast<unsigned int>(atoi(s.c_str() + 4));
+									flushSeq = static_cast<unsigned int>(strtoul(s.c_str() + 4, nullptr, 10));
 									return false;
 								});
 						}
@@ -1095,7 +1275,15 @@ void RaopServer::Run() noexcept
 
 						if (m_decoder)
 						{
-							m_decoder->Flush(flushSeq);
+							if (OwnsSession(connectionState, m_decoder))
+							{
+								m_decoder->Flush(flushSeq);
+							}
+							else
+							{
+								spdlog::debug("ignoring FLUSH of {}: not the owner of the session", request.remote_addr);
+								response.status = 455; // Method Not Valid in This State
+							}
 						}
 					}
 					else if (request.method == "TEARDOWN"s)
@@ -1106,19 +1294,26 @@ void RaopServer::Run() noexcept
 							// (don't affect another connection of the same client)
 							return;
 						}
-						if (RemoveClient(request.remote_addr))
-						{
-							response.set_header("Connection"s, "close"s);
-							spdlog::debug("client {} torn down", request.remote_addr);
-						}
 						shared_ptr<IAudioSession> decoder;
+						bool otherConnectionsSession = false;
 						{
 							const lock_guard<shared_mutex> guard(m_mtxDecoder);
 
-							if (m_decoder && m_decoder->GetClientID() == request.remote_addr)
+							// only the connection which has set up the session may tear it down
+							if (OwnsSession(connectionState, m_decoder))
 							{
 								decoder.swap(m_decoder);
 							}
+							else if (m_decoder && m_decoder->GetClientID() == request.remote_addr)
+							{
+								// the session belongs to another connection of this client (e.g. after a reconnect)
+								otherConnectionsSession = true;
+							}
+						}
+						if (!otherConnectionsSession && RemoveClient(request.remote_addr))
+						{
+							response.set_header("Connection"s, "close"s);
+							spdlog::debug("client {} torn down", request.remote_addr);
 						}
 						if (decoder)
 						{
@@ -1126,7 +1321,7 @@ void RaopServer::Run() noexcept
 							StopSession(decoder);
 							decoder.reset();
 						}
-							
+
 						// force a service browse
 						const lock_guard<mutex> browseGuard{ browseMutex };
 						browseForce = true;
@@ -1140,6 +1335,14 @@ void RaopServer::Run() noexcept
 				catch (const exception& e)
 				{
 					spdlog::error("exception in rtp request handler: {}", e.what());
+
+					// otherwise httplib answers "200 OK"
+					response.status = 500; // Internal Server Error
+				}
+				catch (...)
+				{
+					spdlog::error("unknown exception in rtp request handler");
+					response.status = 500; // Internal Server Error
 				}
 			});
 
@@ -1302,8 +1505,6 @@ void RaopServer::Run() noexcept
 	spdlog::info("Stopped Raop Browser");
 
 	shared_ptr<IAudioSession> decoder;
-
-	if (m_decoder)
 	{
 		const lock_guard<shared_mutex> guard(m_mtxDecoder);
 		decoder.swap(m_decoder);
@@ -1316,55 +1517,73 @@ void RaopServer::Run() noexcept
 	}
 }
 
-static bool DigestOk(const httplib::Request& request, const string& password)
+// RFC 2617 digest as used by RAOP (uppercase hex digests, no qop);
+// "stale" is set if the credentials are correct, but for another nonce
+static bool DigestOk(const httplib::Request& request, const string& password, const string& nonce, const string& realm, bool& stale)
 {
+	stale = false;
+
 	const string strAuth = request.get_header_value("Authorization"s);
 
-	if (strAuth.find("Digest ") == 0 || strAuth.find("digest ") == 0)
+	if (nonce.empty() || strAuth.size() <= 7 || CopyToLower(strAuth.substr(0, 7)) != "digest "s)
 	{
-		map<string, string> mapAuth;
+		return false;
+	}
+	map<string, string> mapAuth;
 
-		ParseRegEx(strAuth.c_str() + 7, "[^\\s=]+[\\s]*=[\\s]*\"[^\"]+\""s
-			, [&mapAuth](string s) -> bool
-			{
-				string strLeft;
-				string strRight;
-
-				if (!ParseRegEx(s, "[^\\s\"=]+"s, [&strLeft](string t) -> bool
-					{
-						strLeft = move(t);
-						return false;
-					}))
-				{
-					return false;
-				}
-				if (!ParseRegEx(s, "\"[^\"]+\""s, [&strRight](string t) -> bool
-					{
-						Trim(t, "\""s);
-						strRight = move(t);
-						return false;
-					}))
-				{
-					return false;
-				}
-				mapAuth.emplace(ToLower(move(strLeft)), move(strRight));
-				return true;
-			});
-
-		const string str1 = mapAuth["username"s] + ":"s + mapAuth["realm"s] + ":"s + password;
-		const string str2 = request.method + ":"s + mapAuth["uri"s];
-
-		const string strDigest1 = httplib::detail::MD5_EX(str1, true);
-		const string strDigest2 = httplib::detail::MD5_EX(str2, true);
-
-		const string strDigest = httplib::detail::MD5_EX(strDigest1 + ":"s + mapAuth["nonce"s] + ":"s + strDigest2, true);
-
-		const auto response = mapAuth["response"s];
-
-		if (strDigest == response)
+	ParseRegEx(strAuth.substr(7), "[^\\s=]+[\\s]*=[\\s]*\"[^\"]+\""s
+		, [&mapAuth](string s) -> bool
 		{
+			string strLeft;
+			string strRight;
+
+			if (!ParseRegEx(s, "[^\\s\"=]+"s, [&strLeft](string t) -> bool
+				{
+					strLeft = move(t);
+					return false;
+				}))
+			{
+				return false;
+			}
+			if (!ParseRegEx(s, "\"[^\"]+\""s, [&strRight](string t) -> bool
+				{
+					Trim(t, "\""s);
+					strRight = move(t);
+					return false;
+				}))
+			{
+				return false;
+			}
+			mapAuth.emplace(ToLower(move(strLeft)), move(strRight));
 			return true;
-		}
+		});
+
+	const string uri = mapAuth["uri"s];
+	const string response = CopyToLower(mapAuth["response"s]);
+
+	// the realm has been issued by us, the uri must be the one of this request
+	if (mapAuth["realm"s] != realm || uri != request.target || response.empty())
+	{
+		return false;
+	}
+	const string strDigest1 = httplib::detail::MD5_EX(mapAuth["username"s] + ":"s + realm + ":"s + password, true);
+	const string strDigest2 = httplib::detail::MD5_EX(request.method + ":"s + uri, true);
+
+	const auto expectedResponse = [&strDigest1, &strDigest2](const string& n) -> string
+	{
+		return CopyToLower(httplib::detail::MD5_EX(strDigest1 + ":"s + n + ":"s + strDigest2, true));
+	};
+
+	// the response must have been calculated with the nonce we've issued on this connection
+	if (ConstantTimeEquals(expectedResponse(nonce), response))
+	{
+		return true;
+	}
+	const string clientNonce = mapAuth["nonce"s];
+
+	if (!clientNonce.empty() && clientNonce != nonce && ConstantTimeEquals(expectedResponse(clientNonce), response))
+	{
+		stale = true;
 	}
 	return false;
 }

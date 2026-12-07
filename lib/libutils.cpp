@@ -37,6 +37,22 @@ uint32_t CreateRand(uint32_t nMax /*= numeric_limits<uint32_t>::max()*/)
 	return (uint32_t)std::lround((double(nMax) * double(rand())) / double(RAND_MAX));
 }
 
+bool ConstantTimeEquals(const string& a, const string& b) noexcept
+{
+	// only the length may leak
+	if (a.size() != b.size())
+	{
+		return false;
+	}
+	volatile unsigned char diff = 0;
+
+	for (size_t i = 0; i < a.size(); ++i)
+	{
+		diff = static_cast<unsigned char>(diff | static_cast<unsigned char>(a[i] ^ b[i]));
+	}
+	return diff == 0;
+}
+
 vector<unsigned char> DecodeFromHex(const string& str)
 {
 	vector<unsigned char> result;

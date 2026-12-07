@@ -4,6 +4,38 @@
 #include <regex>
 #include <algorithm>
 #include <locale>
+#include <cctype>
+#include <type_traits>
+
+namespace TrimDetail
+{
+    // std::tolower/toupper are undefined for negative values (e.g. UTF-8 bytes in a signed char)
+    template <class C>
+    C ToLowerChar(C c)
+    {
+        if constexpr (std::is_same_v<C, char>)
+        {
+            return static_cast<C>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        else
+        {
+            return static_cast<C>(std::tolower(c));
+        }
+    }
+
+    template <class C>
+    C ToUpperChar(C c)
+    {
+        if constexpr (std::is_same_v<C, char>)
+        {
+            return static_cast<C>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        else
+        {
+            return static_cast<C>(std::toupper(c));
+        }
+    }
+}
 
 template <class T>
 void TrimRight(T& s, const T& trimSet)
@@ -48,7 +80,7 @@ T CopyToLower(const T& s)
     T t(s);
     std::transform(t.begin(), t.end(), t.begin(), [](typename T::value_type c) -> typename T::value_type
         {
-            return std::tolower(c);
+            return TrimDetail::ToLowerChar(c);
         });
     return t;
 }
@@ -59,7 +91,7 @@ T CopyToUpper(const T& s)
     T t(s);
     std::transform(t.begin(), t.end(), t.begin(), [](typename T::value_type c) -> typename T::value_type
         {
-            return std::toupper(c);
+            return TrimDetail::ToUpperChar(c);
         });
     return t;
 }
@@ -69,7 +101,7 @@ T ToLower(T&& s)
 {
     std::transform(s.begin(), s.end(), s.begin(), [](typename T::value_type c) -> typename T::value_type
         {
-            return std::tolower(c);
+            return TrimDetail::ToLowerChar(c);
         });
     return s;
 }
@@ -79,7 +111,7 @@ T ToUpper(T&& s)
 {
     std::transform(s.begin(), s.end(), s.begin(), [](typename T::value_type c) -> typename T::value_type
         {
-            return std::toupper(c);
+            return TrimDetail::ToUpperChar(c);
         });
     return s;
 }

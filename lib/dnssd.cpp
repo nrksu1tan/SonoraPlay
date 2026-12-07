@@ -946,7 +946,9 @@ DnsSDHandle::DnsSDHandle(SharedPtr<DnsSD> dnsSD, void* handle /* = nullptr */, i
                     {
                         return;
                     }
-                    const int dataAvailable = Networking::WaitForIncomingData(socket);
+                    // wait with a timeout to notice m_stop: the destructor deallocates the DNSServiceRef
+                    // (and closes its socket) only after this thread has finished
+                    const int dataAvailable = Networking::WaitForIncomingData(socket, 200);
 
                     if (m_stop || dataAvailable < 0)
                     {
@@ -974,8 +976,8 @@ DnsSDHandle::~DnsSDHandle()
         if (m_dnsSD->UsesAppleBonjour())
         {
             assert(m_handle);
-            m_dnsSD->m_descriptor->m_funcDNSServiceRefDeallocate(static_cast<DNSServiceRef>(m_handle));
-            
+
+            // stop the processing thread first: it uses the DNSServiceRef and its socket
             if (m_processResult.valid())
             {
                 try
@@ -986,6 +988,10 @@ DnsSDHandle::~DnsSDHandle()
                 {
                     assert(false);
                 }
+            }
+            if (m_handle)
+            {
+                m_dnsSD->m_descriptor->m_funcDNSServiceRefDeallocate(static_cast<DNSServiceRef>(m_handle));
             }
         }
         else

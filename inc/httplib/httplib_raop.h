@@ -75,6 +75,28 @@
 #define CPPHTTPLIB_HEADER_MAX_LENGTH 8192
 #endif
 
+// RAOP extension: maximum number of header lines of a request or response
+#ifndef CPPHTTPLIB_HEADER_MAX_COUNT
+#define CPPHTTPLIB_HEADER_MAX_COUNT 100
+#endif
+
+// RAOP extension: maximum length of a single line (request line, header, chunk size);
+// longer lines are rejected while reading instead of growing the buffer without limit
+#ifndef CPPHTTPLIB_LINE_MAX_LENGTH
+#define CPPHTTPLIB_LINE_MAX_LENGTH 8192
+#endif
+
+// RAOP extension: time a server has to receive a complete request (request line, headers and body),
+// so that slowly trickling requests can't block a worker thread
+#ifndef CPPHTTPLIB_REQUEST_TIMEOUT_SECOND
+#define CPPHTTPLIB_REQUEST_TIMEOUT_SECOND 30
+#endif
+
+// RAOP extension: time a new server connection has to start its first request
+#ifndef CPPHTTPLIB_FIRST_REQUEST_TIMEOUT_SECOND
+#define CPPHTTPLIB_FIRST_REQUEST_TIMEOUT_SECOND 10
+#endif
+
 #ifndef CPPHTTPLIB_REDIRECT_MAX_COUNT
 #define CPPHTTPLIB_REDIRECT_MAX_COUNT 20
 #endif
@@ -645,6 +667,11 @@ struct ConnectionContext {
   std::shared_ptr<StreamFilter> pending_filter;
   // arbitrary user data
   std::shared_ptr<void> user_data;
+  // idle timeout [s] between requests (0: the keep alive timeout of the server)
+  time_t idle_timeout_sec = 0;
+  // asked when the idle timeout has elapsed: returning true keeps the connection open
+  // for another idle timeout (e.g. while it has an active, possibly paused session)
+  std::function<bool()> keep_idle;
 };
 
 class TaskQueue {
@@ -815,6 +842,12 @@ public:
 
   Server &set_payload_max_length(size_t length);
 
+  // RAOP extension: maximum number of concurrent connections (0: unlimited);
+  // further connections are closed right away
+  Server &set_max_connections(size_t count);
+  // RAOP extension: maximum number of concurrent connections per remote address (0: unlimited)
+  Server &set_max_connections_per_address(size_t count);
+
   bool bind_to_port(const std::string &host, int port, int socket_flags = 0);
   int bind_to_any_port(const std::string &host, int socket_flags = 0);
   bool listen_after_bind();
@@ -888,6 +921,16 @@ private:
                          ContentReceiver multipart_receiver);
 
   virtual bool process_and_close_socket(socket_t sock);
+
+  // RAOP extension: connection limit per remote address
+  bool acquire_connection_slot(const std::string &addr);
+  void release_connection_slot(const std::string &addr);
+
+  size_t max_connections_ = 0;
+  size_t max_connections_per_address_ = 0;
+  std::mutex connections_mutex_;
+  size_t connections_ = 0;
+  std::map<std::string, size_t> connections_per_address_;
 
   struct MountPointEntry {
     std::string mount_point;
@@ -2394,6 +2437,9 @@ inline bool stream_line_reader::getline() {
     append(byte);
 
     if (byte == '\n') { break; }
+
+    // RAOP extension: reject overlong lines while reading (instead of growing the buffer without limit)
+    if (size() >= CPPHTTPLIB_LINE_MAX_LENGTH) { return false; }
   }
 
   return true;
@@ -2637,6 +2683,35 @@ private:
   ConnectionContext &ctx_;
 };
 
+// RAOP extension: stream which fails to read after a deadline
+// (limits the total time to receive a request, e.g. slowly trickling bytes)
+class DeadlineStream : public Stream {
+public:
+  DeadlineStream(Stream &strm, std::chrono::steady_clock::time_point deadline)
+      : strm_(strm), deadline_(deadline) {}
+
+  bool is_readable() const override { return strm_.is_readable(); }
+  bool is_writable() const override { return strm_.is_writable(); }
+  ssize_t read(char *ptr, size_t size) override {
+    if (std::chrono::steady_clock::now() > deadline_) { return -1; }
+    return strm_.read(ptr, size);
+  }
+  ssize_t write(const char *ptr, size_t size) override {
+    return strm_.write(ptr, size);
+  }
+  void get_remote_ip_and_port(std::string &ip, int &port) const override {
+    strm_.get_remote_ip_and_port(ip, port);
+  }
+  void get_local_ip_and_port(std::string &ip, int &port, std::vector<uint8_t>* ipaddr) const override {
+    strm_.get_local_ip_and_port(ip, port, ipaddr);
+  }
+  socket_t socket() const override { return strm_.socket(); }
+
+private:
+  Stream &strm_;
+  const std::chrono::steady_clock::time_point deadline_;
+};
+
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 class SSLSocketStream : public Stream {
 public:
@@ -2684,6 +2759,25 @@ inline bool keep_alive(const std::atomic<socket_t> &svr_sock, socket_t sock,
     }
   }
   return false;
+}
+
+// RAOP extension: waits until the connection has data (or has been closed by the peer)
+// 1: readable, 0: timeout, -1: error or the server is shutting down
+inline int wait_readable(const std::atomic<socket_t> &svr_sock, socket_t sock,
+                         time_t timeout_sec) {
+  using namespace std::chrono;
+  const auto start = steady_clock::now();
+
+  while (svr_sock != INVALID_SOCKET) {
+    const auto val = select_read(sock, 0, 50000);
+
+    if (val < 0) { return -1; }
+    if (val > 0) { return 1; }
+
+    const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - start);
+    if (elapsed.count() > static_cast<long long>(timeout_sec) * 1000) { return 0; }
+  }
+  return -1;
 }
 
 template <typename T>
@@ -3249,6 +3343,10 @@ inline const char *status_message(int status) {
   case 429: return "Too Many Requests";
   case 431: return "Request Header Fields Too Large";
   case 451: return "Unavailable For Legal Reasons";
+  // RTSP
+  case 453: return "Not Enough Bandwidth";
+  case 454: return "Session Not Found";
+  case 455: return "Method Not Valid in This State";
   case 501: return "Not Implemented";
   case 502: return "Bad Gateway";
   case 503: return "Service Unavailable";
@@ -3560,10 +3658,10 @@ inline bool parse_header(const char *beg, const char *end, T fn) {
   }
 
   if (p < end) {
+    // RAOP extension: header values are never percent-encoded (RTSP/HTTP),
+    // so they're passed as they are (decoding allowed to smuggle e.g. CR/LF)
     auto key = std::string(beg, key_end);
-    auto val = compare_case_ignore(key, "Location")
-                   ? std::string(p, end)
-                   : decode_url(std::string(p, end), false);
+    auto val = std::string(p, end);
     fn(std::move(key), std::move(val));
     return true;
   }
@@ -3575,9 +3673,13 @@ inline bool read_headers(Stream &strm, Headers &headers) {
   const auto bufsiz = 2048;
   char buf[bufsiz];
   stream_line_reader line_reader(strm, buf, bufsiz);
+  size_t line_count = 0;
 
   for (;;) {
     if (!line_reader.getline()) { return false; }
+
+    // RAOP extension: limit the number of header lines
+    if (++line_count > CPPHTTPLIB_HEADER_MAX_COUNT) { return false; }
 
     // Check if the line ends with CRLF.
     auto line_terminator_len = 2;
@@ -3662,8 +3764,43 @@ inline bool read_content_without_length(Stream &strm,
   return true;
 }
 
+// RAOP extension: strict parsing of a chunk size line ("1a\r\n" or "1a;ext\r\n");
+// strtoul accepted signs and whitespace (e.g. "-2" resulted in a huge length)
+inline bool parse_chunk_size(const char *s, uint64_t &len) {
+  uint64_t value = 0;
+  size_t digits = 0;
+  int v = 0;
+
+  for (; *s && is_hex(*s, v); s++) {
+    if (++digits > 15) { return false; }
+    value = (value << 4) | static_cast<uint64_t>(v);
+  }
+  if (!digits) { return false; }
+
+  if (*s != '\0' && *s != ';' && *s != '\r' && *s != '\n' && *s != ' ' &&
+      *s != '\t') {
+    return false;
+  }
+  len = value;
+  return true;
+}
+
+// RAOP extension: strict parsing of a Content-Length value (digits only, no sign)
+inline bool parse_content_length(const std::string &s, uint64_t &len) {
+  if (s.empty() || s.size() > 19) { return false; }
+
+  uint64_t value = 0;
+
+  for (auto c : s) {
+    if (c < '0' || c > '9') { return false; }
+    value = value * 10 + static_cast<uint64_t>(c - '0');
+  }
+  len = value;
+  return true;
+}
+
 template <typename T>
-inline bool read_content_chunked(Stream &strm, T &x,
+inline bool read_content_chunked(Stream &strm, T &x, size_t payload_max_length,
                                  ContentReceiverWithProgress out) {
   const auto bufsiz = 16;
   char buf[bufsiz];
@@ -3672,16 +3809,18 @@ inline bool read_content_chunked(Stream &strm, T &x,
 
   if (!line_reader.getline()) { return false; }
 
-  unsigned long chunk_len;
+  uint64_t chunk_len = 0;
+  uint64_t total_len = 0;
   while (true) {
-    char *end_ptr;
-
-    chunk_len = std::strtoul(line_reader.ptr(), &end_ptr, 16);
-
-    if (end_ptr == line_reader.ptr()) { return false; }
-    if (chunk_len == ULONG_MAX) { return false; }
+    if (!parse_chunk_size(line_reader.ptr(), chunk_len)) { return false; }
 
     if (chunk_len == 0) { break; }
+
+    // total_len never exceeds payload_max_length
+    if (chunk_len > static_cast<uint64_t>(payload_max_length) - total_len) {
+      return false;
+    }
+    total_len += chunk_len;
 
     if (!read_content_with_length(strm, chunk_len, nullptr, out)) {
       return false;
@@ -3699,8 +3838,11 @@ inline bool read_content_chunked(Stream &strm, T &x,
   // Trailer
   if (!line_reader.getline()) { return false; }
 
+  size_t trailer_count = 0;
+
   while (strcmp(line_reader.ptr(), "\r\n")) {
     if (line_reader.size() > CPPHTTPLIB_HEADER_MAX_LENGTH) { return false; }
+    if (line_reader.size() < 2 || ++trailer_count > CPPHTTPLIB_HEADER_MAX_COUNT) { return false; }
 
     // Exclude line terminator
     constexpr auto line_terminator_len = 2;
@@ -3781,14 +3923,18 @@ bool read_content(Stream &strm, T &x, size_t payload_max_length, int &status,
         auto exceed_payload_max_length = false;
 
         if (is_chunked_transfer_encoding(x.headers)) {
-          ret = read_content_chunked(strm, x, out);
+          ret = read_content_chunked(strm, x, payload_max_length, out);
         } else if (!has_header(x.headers, "Content-Length")) {
           ret = read_content_without_length(strm, out);
         } else {
-          auto len = get_header_value<uint64_t>(x.headers, "Content-Length");
-          if (len > payload_max_length) {
+          // RAOP extension: strict Content-Length ("-1" used to become ULLONG_MAX),
+          // an oversized body isn't skipped (the connection gets closed instead)
+          uint64_t len = 0;
+          if (!parse_content_length(
+                  get_header_value(x.headers, "Content-Length", 0, ""), len)) {
+            ret = false;
+          } else if (len > payload_max_length) {
             exceed_payload_max_length = true;
-            skip_content_with_length(strm, len);
             ret = false;
           } else if (len > 0) {
             ret = read_content_with_length(strm, len, std::move(progress), out);
@@ -4525,6 +4671,35 @@ inline bool expect_content(const Request &req) {
     return true;
   }
   return req.has_header("Content-Length");
+}
+
+// RAOP extension: a request body has to be framed by a valid Content-Length
+// (no chunked or otherwise encoded bodies, no conflicting lengths); sets the error status
+inline bool validate_request_framing(const Headers &headers,
+                                     size_t payload_max_length, int &status) {
+  if (headers.find("Transfer-Encoding") != headers.end()) {
+    status = headers.find("Content-Length") != headers.end() ? 400 : 501;
+    return false;
+  }
+  const auto rng = headers.equal_range("Content-Length");
+  auto found = false;
+  uint64_t len = 0;
+
+  for (auto it = rng.first; it != rng.second; ++it) {
+    uint64_t value = 0;
+
+    if (!parse_content_length(it->second, value) || (found && value != len)) {
+      status = 400;
+      return false;
+    }
+    len = value;
+    found = true;
+  }
+  if (len > payload_max_length) {
+    status = 413;
+    return false;
+  }
+  return true;
 }
 
 inline bool has_crlf(const std::string &s) {
@@ -5448,6 +5623,41 @@ inline Server &Server::set_payload_max_length(size_t length) {
   return *this;
 }
 
+inline Server &Server::set_max_connections(size_t count) {
+  max_connections_ = count;
+  return *this;
+}
+
+inline Server &Server::set_max_connections_per_address(size_t count) {
+  max_connections_per_address_ = count;
+  return *this;
+}
+
+inline bool Server::acquire_connection_slot(const std::string &addr) {
+  std::lock_guard<std::mutex> guard(connections_mutex_);
+
+  if (max_connections_ && connections_ >= max_connections_) { return false; }
+
+  auto &count = connections_per_address_[addr];
+
+  if (max_connections_per_address_ && count >= max_connections_per_address_) {
+    return false;
+  }
+  ++count;
+  ++connections_;
+  return true;
+}
+
+inline void Server::release_connection_slot(const std::string &addr) {
+  std::lock_guard<std::mutex> guard(connections_mutex_);
+  auto it = connections_per_address_.find(addr);
+
+  if (it != connections_per_address_.end()) {
+    if (--it->second == 0) { connections_per_address_.erase(it); }
+    --connections_;
+  }
+}
+
 inline bool Server::bind_to_port(const std::string &host, int port,
                                  int socket_flags) {
   if (bind_internal(host, port, socket_flags) < 0) return false;
@@ -5956,7 +6166,10 @@ inline bool Server::routing(Request &req, Response &res, Stream &strm) {
     return true;
   }
 #endif
-  if (detail::expect_content(req)) {
+  // RAOP extension: a request without Content-Length has no body
+  // (instead of reading until the connection gets closed); the framing has been
+  // validated by process_request
+  if (detail::expect_content(req) && req.has_header("Content-Length")) {
     // Content reader handler
     {
       ContentReader reader(
@@ -6162,9 +6375,15 @@ inline bool Server::dispatch_request_for_content_reader(
 }
 
 inline bool
-Server::process_request(Stream &strm, bool close_connection,
+Server::process_request(Stream &raw_strm, bool close_connection,
                         bool &connection_closed,
                         const std::function<void(Request &)> &setup_request) {
+  // RAOP extension: the complete request has to arrive in time
+  detail::DeadlineStream deadline_strm(
+      raw_strm, std::chrono::steady_clock::now() +
+                    std::chrono::seconds(CPPHTTPLIB_REQUEST_TIMEOUT_SECOND));
+  Stream &strm = deadline_strm;
+
   std::array<char, 2048> buf{};
 
   detail::stream_line_reader line_reader(strm, buf.data(), buf.size());
@@ -6204,14 +6423,17 @@ Server::process_request(Stream &strm, bool close_connection,
     Headers dummy;
     detail::read_headers(strm, dummy);
     res.status = 414;
-    return write_response(strm, close_connection, req, res);
+    connection_closed = true;
+    return write_response(strm, true, req, res);
   }
 
   // Request line and headers
   if (!parse_request_line(line_reader.ptr(), req) ||
       !detail::read_headers(strm, req.headers)) {
+    // RAOP extension: the rest of the malformed request can't be skipped reliably
     res.status = 400;
-    return write_response(strm, close_connection, req, res);
+    connection_closed = true;
+    return write_response(strm, true, req, res);
   }
 
   if (req.get_header_value("Connection") == "close") {
@@ -6232,6 +6454,19 @@ Server::process_request(Stream &strm, bool close_connection,
   req.set_header("LOCAL_PORT", std::to_string(req.local_port));
 
   if (setup_request) { setup_request(req); }
+
+  // RAOP extension: only bodies with a valid Content-Length are accepted
+  // (no chunked bodies, no negative or conflicting lengths, at most payload_max_length_)
+  {
+    auto status = 400;
+
+    if (!detail::validate_request_framing(req.headers, payload_max_length_,
+                                          status)) {
+      res.status = status;
+      connection_closed = true;
+      return write_response(strm, true, req, res);
+    }
+  }
 
   if (req.get_header_value("Expect") == "100-continue") {
     auto status = 100;
@@ -6289,8 +6524,13 @@ Server::process_request(Stream &strm, bool close_connection,
     if (res.status == -1) { res.status = req.ranges.empty() ? 200 : 206; }
     return write_response_with_content(strm, close_connection, req, res);
   } else {
-    if (res.status == -1) { res.status = 404; }
-    return write_response(strm, close_connection, req, res);
+    if (res.status == -1) {
+      res.status = 404;
+    } else {
+      // RAOP extension: the body couldn't be read, so the stream is out of sync
+      connection_closed = true;
+    }
+    return write_response(strm, close_connection || connection_closed, req, res);
   }
 }
 
@@ -6304,41 +6544,81 @@ inline bool Server::process_and_close_socket(socket_t sock) {
                            write_timeout_sec_, write_timeout_usec_);
   detail::FilteredStream strm(raw, *ctx);
 
+  std::string remote_addr;
+  int remote_port = -1;
+  raw.get_remote_ip_and_port(remote_addr, remote_port);
+
+  // RAOP extension: a single host must not occupy all worker threads
+  if (!acquire_connection_slot(remote_addr)) {
+    detail::shutdown_socket(sock);
+    detail::close_socket(sock);
+    return false;
+  }
+  auto release_slot =
+      detail::scope_exit([&]() { release_connection_slot(remote_addr); });
+
   const auto setup_request = [&ctx](Request &req) { req.connection = ctx; };
 
   auto ret = false;
   auto count = keep_alive_max_count_;
-  const bool no_timeout = keep_alive_max_count_ == (std::numeric_limits<size_t>::max)();
+  const bool unlimited_count = keep_alive_max_count_ == (std::numeric_limits<size_t>::max)();
+  auto first_request = true;
 
-  while (svr_sock_ != INVALID_SOCKET && count > 0) {
-    const bool buffered = raw.has_buffered_data() ||
-                          (ctx->filter && ctx->filter->has_buffered_data());
+  try {
+    while (svr_sock_ != INVALID_SOCKET && count > 0) {
+      const bool buffered = raw.has_buffered_data() ||
+                            (ctx->filter && ctx->filter->has_buffered_data());
 
-    if (!buffered && !detail::keep_alive(svr_sock_, sock, keep_alive_timeout_sec_, no_timeout)) {
-      break;
+      if (!buffered) {
+        // RAOP extension: a new connection has to start its first request soon, afterwards the
+        // connection is closed after being idle for its idle timeout, unless the request handler
+        // wants to keep it (ConnectionContext::keep_idle, e.g. an active session which is paused)
+        const time_t timeout =
+            first_request
+                ? (std::min)(keep_alive_timeout_sec_,
+                             static_cast<time_t>(CPPHTTPLIB_FIRST_REQUEST_TIMEOUT_SECOND))
+                : (ctx->idle_timeout_sec > 0 ? ctx->idle_timeout_sec
+                                             : keep_alive_timeout_sec_);
+
+        auto state = detail::wait_readable(svr_sock_, sock, timeout);
+
+        while (state == 0 && ctx->keep_idle && ctx->keep_idle()) {
+          state = detail::wait_readable(svr_sock_, sock, timeout);
+        }
+        if (state <= 0) { break; }
+      }
+      first_request = false;
+
+      auto close_connection = count == 1;
+      auto connection_closed = false;
+      ret = process_request(strm, close_connection, connection_closed, setup_request);
+
+      if (ctx->pending_filter) {
+        ctx->filter = std::move(ctx->pending_filter);
+      }
+      if (!ret || connection_closed) { break; }
+
+      if (!unlimited_count) { count--; }
     }
-    auto close_connection = count == 1;
-    auto connection_closed = false;
-    ret = process_request(strm, close_connection, connection_closed, setup_request);
-
-    if (ctx->pending_filter) {
-      ctx->filter = std::move(ctx->pending_filter);
-    }
-    if (!ret || connection_closed) { break; }
-
-    if (!no_timeout) { count--; }
+  } catch (...) {
+    // don't let an exception terminate the worker thread
+    ret = false;
   }
 
   {
-      Request req;
-      Response res;
-      req.method = { "TEARDOWN", 8 };
-      req.path = { "/", 1 };
-      req.connection = ctx;
-      req.connection_closed_request = true;
-      raw.get_remote_ip_and_port(req.remote_addr, req.remote_port);
-      
+    Request req;
+    Response res;
+    req.method = { "TEARDOWN", 8 };
+    req.path = { "/", 1 };
+    req.connection = ctx;
+    req.connection_closed_request = true;
+    req.remote_addr = remote_addr;
+    req.remote_port = remote_port;
+
+    try {
       dispatch_request(req, res, this->get_handlers_);
+    } catch (...) {
+    }
   }
   detail::shutdown_socket(sock);
   detail::close_socket(sock);

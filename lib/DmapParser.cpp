@@ -362,6 +362,13 @@ DmapParser::~DmapParser(void)
 
 
 int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len) {
+	if (!buf) {
+		return len ? -1 : 0;
+	}
+	return dmap_parse(ctx, buf, len, 0);
+}
+
+int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len, int depth) {
 	const dmap_type *t;
 	DMAP_FIELD field_type;
 	size_t field_len;
@@ -370,6 +377,10 @@ int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len) {
 	const char *end = buf + len;
 	char code[5];
 	code[4] = '\0';
+
+	/* the recursion depth is controlled by the (untrusted) input */
+	if (depth > max_depth)
+		return -1;
 
 
 	while (end - p >= 8) {
@@ -382,7 +393,8 @@ int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len) {
 		p += 4;
 
 
-		if (p + field_len > end)
+		/* "p + field_len > end" could overflow the pointer */
+		if (field_len > static_cast<size_t>(end - p))
 			return -1;
 
 
@@ -397,7 +409,8 @@ int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len) {
 
 			if (field_len >= 8) {
 				/* Look for a four char code followed by a length within the current field */
-				if (isalpha(p[0]) && isalpha(p[1]) && isalpha(p[2]) && isalpha(p[3])) {
+				if (isalpha(static_cast<unsigned char>(p[0])) && isalpha(static_cast<unsigned char>(p[1])) &&
+					isalpha(static_cast<unsigned char>(p[2])) && isalpha(static_cast<unsigned char>(p[3]))) {
 					if (dmap_read_u32(p + 4) < field_len)
 						field_type = DMAP_DICT;
 				}
@@ -465,7 +478,8 @@ int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len) {
 				break;
 			case DMAP_DATE:
 				/* Seconds since epoch */
-				on_date(ctx, code, field_name, dmap_read_u32(p));
+				if (field_len >= 4)
+					on_date(ctx, code, field_name, dmap_read_u32(p));
 				break;
 			case DMAP_VERS:
 				if (field_len >= 4) {
@@ -476,7 +490,7 @@ int DmapParser::dmap_parse(void* ctx, const char *buf, size_t len) {
 				break;
 			case DMAP_DICT:
 				on_dict_start(ctx, code, field_name);
-				if (dmap_parse(ctx, p, field_len) != 0)
+				if (dmap_parse(ctx, p, field_len, depth + 1) != 0)
 					return -1;
 				on_dict_end(ctx, code, field_name);
 				break;

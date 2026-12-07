@@ -21,7 +21,11 @@
 
 uint64_t HexToInteger(const std::string& strID) noexcept;
 
+// not suitable for security purposes (see Crypto::RandomBytes)
 uint32_t CreateRand(uint32_t nMax = std::numeric_limits<uint32_t>::max());
+
+// compares secrets (e.g. digests) in a time which doesn't depend on the position of the first difference
+bool ConstantTimeEquals(const std::string& a, const std::string& b) noexcept;
 
 std::vector<unsigned char> DecodeFromHex(const std::string& str);
 
