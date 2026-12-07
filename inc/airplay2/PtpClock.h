@@ -34,9 +34,23 @@ namespace AirPlay2
     // between the network clock and our local monotonic clock.
     // Binding the ports may fail (e.g. privileged ports on Linux, or another PTP daemon running).
     // In this case the clock is "not available" and callers have to fall back.
+    //
+    // Without delay requests the estimate is the offset minus the smallest one-way delay of the
+    // network (some 100 us on Wi-Fi). Delays only make a sample smaller, so the estimate follows
+    // larger samples at once and smaller ones slowly (at most MaxSlewPpm, which covers the drift of
+    // any real clock): a Wi-Fi delay spike of several ms moves it by a few us only.
     class PtpClock
     {
     public:
+        // the estimate decreases by at most this rate (drift of the local clock against the network clock)
+        static constexpr int64_t MaxSlewPpm = 200;
+        // a clock which steps back by more than this (all samples below for a while) is taken over at once
+        static constexpr int64_t StepThresholdNs = 5'000'000;
+        static constexpr int     StepSamples = 16;
+        // a known clock which went silent keeps its last offset this long (rather than switching
+        // to another clock with a different timeline)
+        static constexpr int64_t HoldNs = 600'000'000'000LL;
+
         PtpClock();
         ~PtpClock();
 
@@ -65,6 +79,8 @@ namespace AirPlay2
             bool        hasOffset{ false };
             int64_t     offsetNs{ 0 };
             int64_t     lastUpdateLocalNs{ 0 };
+            int         samplesFarBelow{ 0 };   // consecutive samples more than StepThresholdNs below
+            int64_t     farBelowMaxNs{ 0 };     // the largest of them
         };
 
         void ApplySample(ClockState& state, int64_t networkNs, int64_t localNs);

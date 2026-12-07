@@ -257,12 +257,13 @@ RaopServer::RaopServer(SharedPtr<IValueCollection> config, SharedPtr<DnsSD> dnsS
 	assert(m_clients.IsValid());
 	assert(m_dnsSD.IsValid());
 
-	char buf[256]{};
-	DWORD sz = sizeof(buf);
-	
-	if (::GetComputerNameA(buf, &sz))
+	// the wide API: the ANSI one replaces characters outside the code page (e.g. Cyrillic names) with '?'
+	wchar_t buf[256]{};
+	DWORD sz = static_cast<DWORD>(sizeof(buf) / sizeof(buf[0]));
+
+	if (::GetComputerNameW(buf, &sz))
 	{
-		m_hostName = string(buf, sz);
+		m_hostName = CW2AEX(wstring(buf, sz), CP_UTF8);
 	}
 	else
 	{
@@ -417,6 +418,13 @@ void RaopServer::OnRemoteControl(const string& remoteAddr, bool available)
 			return;
 		}
 	}
+	if (available && VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false))
+	{
+		// media control is switched off (as with AirPlay 1, where the DACP browser isn't started)
+		spdlog::info("AirPlay2: remote control of {} not offered (media control is disabled)", remoteAddr);
+		m_raopEvents->OnSetCurrentDacpID(DacpID{});
+		return;
+	}
 	if (available)
 	{
 		spdlog::info("AirPlay2: remote control of {} available", remoteAddr);
@@ -452,6 +460,12 @@ bool RaopServer::SendAirPlay2Command(const string& cmd) noexcept
 			VariantValue::Key("Volume").Set(m_config, volume);
 			spdlog::debug("AirPlay2: volume set to {} millidB", volume);
 			return true;
+		}
+		if (VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false))
+		{
+			// (the setting may have been changed while the sender is connected)
+			spdlog::debug("AirPlay2: \"{}\" not sent, media control is disabled", cmd);
+			return false;
 		}
 		return m_airPlay2->SendRemoteCommand(cmd);
 	}

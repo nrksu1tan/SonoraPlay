@@ -163,15 +163,28 @@ RtpEndpoint::~RtpEndpoint()
 {
     m_stop = true;
 
-    if (m_socket)
+    // Not socket::shutdown(): sockpp releases the handle there, so the socket was never closed and every
+    // session leaked a port. A datagram to our own port wakes the receiving thread (its recv also times out
+    // after a second); the socket is closed by its destructor after the thread has finished.
+    if (m_socket && m_port)
     {
         try
         {
-            m_socket->shutdown();
+            const uint8_t wakeByte = 0;
+
+            if (m_isV4)
+            {
+                sockpp::udp_socket wake;
+                wake.send_to(&wakeByte, 1, sockpp::inet_address("127.0.0.1", m_port));
+            }
+            else
+            {
+                sockpp::udp6_socket wake;
+                wake.send_to(&wakeByte, 1, sockpp::inet6_address("::1", m_port));
+            }
         }
         catch (...)
         {
-            assert(false);
         }
     }
     if (m_thread)
@@ -202,8 +215,9 @@ void RtpEndpoint::Run() noexcept
             sockpp::sock_address_any addr;
             const auto size = m_socket->recv_from(packet->data(), packet->size(), &addr);
 
-            if (size <= 0)
+            if (size <= 0 || m_stop)
             {
+                // (when stopping, this is the wake-up datagram of the destructor)
                 PutPacketToPool(move(packet));
                 continue;
             }

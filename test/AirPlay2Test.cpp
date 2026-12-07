@@ -1,13 +1,17 @@
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 #include "airplay2/AirPlay2Handler.h"
 #include "airplay2/Ap2AudioSession.h"
 #include "airplay2/Ap2Crypto.h"
 #include "airplay2/Ap2Decoder.h"
+#include "airplay2/Ap2Playback.h"
 #include "airplay2/FairPlaySetup.h"
 #include "airplay2/Pairing.h"
 #include "airplay2/Plist.h"
@@ -948,14 +952,16 @@ TEST(AirPlay2, DecodeUncompressedAlac)
             packet[i / 8] |= static_cast<uint8_t>(0x80 >> (i % 8));
         }
     }
-    vector<int16_t> pcm;
+    // float samples at the stream's rate, the 16 bit values are exact
+    vector<float> pcm;
     ASSERT_TRUE(decoder->Decode(packet.data(), packet.size(), pcm));
     ASSERT_EQ(pcm.size(), static_cast<size_t>(frames * Ap2Decoder::OutputChannels));
+    EXPECT_EQ(decoder->Format().sampleRate, 44100);
 
     for (int i = 0; i < frames; ++i)
     {
-        EXPECT_EQ(pcm[i * 2], static_cast<int16_t>(i * 10));
-        EXPECT_EQ(pcm[i * 2 + 1], static_cast<int16_t>(-i * 10));
+        EXPECT_EQ(pcm[i * 2], static_cast<float>(static_cast<int16_t>(i * 10)) / 32768.f);
+        EXPECT_EQ(pcm[i * 2 + 1], static_cast<float>(static_cast<int16_t>(-i * 10)) / 32768.f);
     }
 }
 
@@ -1476,4 +1482,706 @@ TEST(AirPlay2, PasswordProtectionRefusesAirPlay2Requests)
     EXPECT_TRUE(service.Handle(*connection, request, response));
     EXPECT_EQ(response.status, 200);
     EXPECT_FALSE(response.body.empty());
+}
+
+namespace
+{
+    void PutBE(uint8_t* p, uint64_t value, int bytes)
+    {
+        for (int i = 0; i < bytes; ++i)
+        {
+            p[i] = static_cast<uint8_t>(value >> (8 * (bytes - 1 - i)));
+        }
+    }
+
+    // realtime timing announcement (control port, 0xD7)
+    vector<uint8_t> MakeRealtimeSync(uint32_t rtpTime, uint64_t networkNs, uint32_t currentRtp, uint64_t clockId)
+    {
+        vector<uint8_t> packet(28, 0);
+        packet[0] = 0x90;
+        packet[1] = 0xD7;
+        packet[3] = 0x04;
+        PutBE(packet.data() + 4, rtpTime, 4);
+        PutBE(packet.data() + 8, networkNs, 8);
+        PutBE(packet.data() + 16, currentRtp, 4);
+        PutBE(packet.data() + 20, clockId, 8);
+        return packet;
+    }
+
+    string TxtValue(const TxtRecords& records, const string& key)
+    {
+        for (const auto& record : records)
+        {
+            if (record.first == key)
+            {
+                return record.second;
+            }
+        }
+        return {};
+    }
+}
+
+TEST(AirPlay2, OutputFormatFollowsTheStream)
+{
+    AudioFormat format;
+
+    // no resampling: the output runs at the stream's rate; ALAC as integer PCM (bit-perfect), AAC as float
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x40000, format));     // ALAC 44.1 kHz 16 bit
+    PcmFormat pcm = OutputFormatFor(format);
+    EXPECT_EQ(pcm.sampleRate, 44100);
+    EXPECT_EQ(pcm.channels, 2);
+    EXPECT_EQ(pcm.bitsPerSample, 16);
+    EXPECT_FALSE(pcm.isFloat);
+    EXPECT_EQ(pcm.BytesPerFrame(), 4);
+    EXPECT_STREQ(DescribeSampleFormat(pcm), "16-bit");
+
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x200000, format));    // ALAC 48 kHz 24 bit
+    pcm = OutputFormatFor(format);
+    EXPECT_EQ(pcm.sampleRate, 48000);
+    EXPECT_EQ(pcm.bitsPerSample, 24);
+    EXPECT_FALSE(pcm.isFloat);
+    EXPECT_EQ(pcm.BytesPerFrame(), 6);
+    EXPECT_STREQ(DescribeSampleFormat(pcm), "24-bit");
+
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x800000, format));    // AAC 48 kHz
+    pcm = OutputFormatFor(format);
+    EXPECT_EQ(pcm.sampleRate, 48000);
+    EXPECT_EQ(pcm.bitsPerSample, 32);
+    EXPECT_TRUE(pcm.isFloat);
+    EXPECT_EQ(pcm.BytesPerFrame(), 8);
+    EXPECT_STREQ(DescribeSampleFormat(pcm), "32-bit float");
+
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x400000, format));    // AAC 44.1 kHz
+    EXPECT_EQ(OutputFormatFor(format).sampleRate, 44100);
+
+    // a different codec or rate needs another output
+    AudioFormat alac;
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x40000, alac));
+    EXPECT_NE(OutputFormatFor(alac), OutputFormatFor(format));
+    EXPECT_EQ(OutputFormatFor(alac), OutputFormatFor(alac));
+}
+
+TEST(AirPlay2, ConvertToOutput)
+{
+    // 16 bit values survive the float processing unchanged
+    const vector<float> s16 = { 0.f, 1.f / 32768.f, -1.f, 32767.f / 32768.f, -12345.f / 32768.f };
+    PcmFormat format;
+    format.bitsPerSample = 16;
+    format.isFloat = false;
+
+    vector<uint8_t> out = { 0xAA };     // appended
+    ConvertToOutput(s16.data(), s16.size(), format, out);
+    ASSERT_EQ(out.size(), 1u + s16.size() * 2);
+    EXPECT_EQ(out[0], 0xAA);
+
+    const auto le16 = [&out](size_t i) { return static_cast<int16_t>(out[1 + i * 2] | (out[2 + i * 2] << 8)); };
+    EXPECT_EQ(le16(0), 0);
+    EXPECT_EQ(le16(1), 1);
+    EXPECT_EQ(le16(2), -32768);
+    EXPECT_EQ(le16(3), 32767);
+    EXPECT_EQ(le16(4), -12345);
+
+    // clipping (and invalid values)
+    const vector<float> loud = { 1.5f, -1.5f, numeric_limits<float>::quiet_NaN() };
+    out.clear();
+    ConvertToOutput(loud.data(), loud.size(), format, out);
+    ASSERT_EQ(out.size(), 6u);
+    EXPECT_EQ(static_cast<int16_t>(out[0] | (out[1] << 8)), 32767);
+    EXPECT_EQ(static_cast<int16_t>(out[2] | (out[3] << 8)), -32768);
+    EXPECT_EQ(static_cast<int16_t>(out[4] | (out[5] << 8)), -32768);
+
+    // packed 24 bit, little endian
+    format.bitsPerSample = 24;
+    const vector<float> s24 = { static_cast<float>(0x123456) / 8388608.f, -1.f / 8388608.f, -1.f };
+    out.clear();
+    ConvertToOutput(s24.data(), s24.size(), format, out);
+    EXPECT_EQ(out, (vector<uint8_t>{ 0x56, 0x34, 0x12, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80 }));
+
+    // float is copied
+    format.bitsPerSample = 32;
+    format.isFloat = true;
+    out.clear();
+    ConvertToOutput(s16.data(), s16.size(), format, out);
+    ASSERT_EQ(out.size(), s16.size() * sizeof(float));
+    EXPECT_EQ(memcmp(out.data(), s16.data(), out.size()), 0);
+
+    // the round trip of the decoder's conversion is exact
+    const int16_t samples[4] = { 1, -1, 32767, -32768 };
+    const uint8_t* planes[1] = { reinterpret_cast<const uint8_t*>(samples) };
+    vector<float> pcm;
+    ASSERT_TRUE(AppendStereoFloat(planes, SampleType::S16, false, 2, 2, pcm));
+    format.bitsPerSample = 16;
+    format.isFloat = false;
+    out.clear();
+    ConvertToOutput(pcm.data(), pcm.size(), format, out);
+    ASSERT_EQ(out.size(), sizeof(samples));
+    EXPECT_EQ(memcmp(out.data(), samples, sizeof(samples)), 0);
+}
+
+TEST(AirPlay2, VolumeToGain)
+{
+    EXPECT_EQ(VolumeToGain(0), 1.f);
+    EXPECT_EQ(VolumeToGain(1000), 1.f);
+    EXPECT_EQ(VolumeToGain(-144000), 0.f);      // mute
+    EXPECT_EQ(VolumeToGain(-200000), 0.f);
+    EXPECT_NEAR(VolumeToGain(-20000), 0.1f, 1e-6f);
+    EXPECT_NEAR(VolumeToGain(-6000), 0.501187f, 1e-5f);
+    EXPECT_GT(VolumeToGain(-143999), 0.f);
+}
+
+TEST(AirPlay2, TimingArithmetic)
+{
+    EXPECT_EQ(FramesToNs(44100, 44100), NsPerSecond);
+    EXPECT_EQ(FramesToNs(441, 44100), 10'000'000);
+    EXPECT_EQ(FramesToNs(-48000, 48000), -NsPerSecond);
+    EXPECT_EQ(FramesToNs(48000LL * 3600 * 24 * 365, 48000), NsPerSecond * 3600 * 24 * 365);   // no overflow
+    EXPECT_EQ(FramesToNs(100, 0), 0);
+
+    EXPECT_EQ(NsToFrames(NsPerSecond, 48000), 48000);
+    EXPECT_EQ(NsToFrames(10'000'000, 44100), 441);
+    EXPECT_EQ(NsToFrames(11'000, 44100), 0);        // 0.49 frames
+    EXPECT_EQ(NsToFrames(12'000, 44100), 1);        // 0.53 frames
+    EXPECT_EQ(NsToFrames(-NsPerSecond, 44100), -44100);
+
+    // RTP timestamps wrap around
+    EXPECT_EQ(RtpDiff(0x00000100u, 0xFFFFFF00u), 512);
+    EXPECT_EQ(RtpDiff(0xFFFFFF00u, 0x00000100u), -512);
+    EXPECT_EQ(RtpToLocalNs(1'000'000'000, 0xFFFFFF00u, 0x00000100u, 48000), 1'000'000'000 + FramesToNs(512, 48000));
+    EXPECT_EQ(RtpToLocalNs(1'000'000'000, 100u, 0u, 44100), 1'000'000'000 - FramesToNs(100, 44100));
+    EXPECT_EQ(RtpToLocalNs(5, 7u, 7u, 44100), 5);
+}
+
+TEST(AirPlay2, AppendStereoFloat)
+{
+    // interleaved 16 bit stereo
+    const int16_t s16[4] = { 16384, -32768, 1, -1 };
+    const uint8_t* interleaved[1] = { reinterpret_cast<const uint8_t*>(s16) };
+    vector<float> out;
+    ASSERT_TRUE(AppendStereoFloat(interleaved, SampleType::S16, false, 2, 2, out));
+    ASSERT_EQ(out.size(), 4u);
+    EXPECT_EQ(out[0], 0.5f);
+    EXPECT_EQ(out[1], -1.f);
+    EXPECT_EQ(out[2], 1.f / 32768.f);
+    EXPECT_EQ(out[3], -1.f / 32768.f);
+
+    // planar 32 bit with 24 bit samples (FFmpeg's ALAC output): exact, appended
+    const int32_t left[2] = { 0x00000100, 0x12345600 };
+    const int32_t right[2] = { -0x00000100, 0x7FFFFF00 };
+    const uint8_t* planar[2] = { reinterpret_cast<const uint8_t*>(left), reinterpret_cast<const uint8_t*>(right) };
+    ASSERT_TRUE(AppendStereoFloat(planar, SampleType::S32, true, 2, 2, out));
+    ASSERT_EQ(out.size(), 8u);
+    EXPECT_EQ(out[4], 1.f / 8388608.f);
+    EXPECT_EQ(out[5], -1.f / 8388608.f);
+    EXPECT_EQ(out[6], static_cast<float>(0x123456) / 8388608.f);
+    EXPECT_EQ(out[7], static_cast<float>(0x7FFFFF) / 8388608.f);
+
+    // mono is played on both channels, invalid floats are silenced
+    const float mono[3] = { 0.25f, -0.5f, numeric_limits<float>::quiet_NaN() };
+    const uint8_t* monoPlane[1] = { reinterpret_cast<const uint8_t*>(mono) };
+    out.clear();
+    ASSERT_TRUE(AppendStereoFloat(monoPlane, SampleType::Float, true, 1, 3, out));
+    ASSERT_EQ(out.size(), 6u);
+    EXPECT_EQ(out[0], 0.25f);
+    EXPECT_EQ(out[1], 0.25f);
+    EXPECT_EQ(out[2], -0.5f);
+    EXPECT_EQ(out[3], -0.5f);
+    EXPECT_EQ(out[4], 0.f);
+    EXPECT_EQ(out[5], 0.f);
+
+    // planar float stereo
+    const float l[2] = { 0.1f, 0.2f };
+    const float r[2] = { -0.1f, -0.2f };
+    const uint8_t* floatPlanes[2] = { reinterpret_cast<const uint8_t*>(l), reinterpret_cast<const uint8_t*>(r) };
+    out.clear();
+    ASSERT_TRUE(AppendStereoFloat(floatPlanes, SampleType::Float, true, 2, 2, out));
+    EXPECT_EQ(out, (vector<float>{ 0.1f, -0.1f, 0.2f, -0.2f }));
+
+    // more than two channels have to be downmixed (FFmpeg)
+    out.clear();
+    EXPECT_FALSE(AppendStereoFloat(interleaved, SampleType::S16, false, 6, 1, out));
+    EXPECT_TRUE(out.empty());
+    EXPECT_FALSE(AppendStereoFloat(nullptr, SampleType::S16, false, 2, 1, out));
+}
+
+TEST(AirPlay2, DriftCorrectionSlipsSingleFrames)
+{
+    // the block gets shorter / longer by the correction, a constant signal stays unchanged
+    vector<float> block(352 * 2, 0.25f);
+    EXPECT_EQ(ApplyDriftCorrection(block, 2, 1), 1);
+    ASSERT_EQ(block.size(), 351u * 2);
+
+    for (const float v : block)
+    {
+        EXPECT_NEAR(v, 0.25f, 1e-6f);
+    }
+    block.assign(352 * 2, 0.25f);
+    EXPECT_EQ(ApplyDriftCorrection(block, 2, -2), -2);
+    ASSERT_EQ(block.size(), 354u * 2);
+
+    for (const float v : block)
+    {
+        EXPECT_NEAR(v, 0.25f, 1e-6f);
+    }
+    // a ramp stays monotonic: no jumps
+    for (const int correction : { 3, -3, 1, -1 })
+    {
+        vector<float> ramp(1024);
+
+        for (size_t i = 0; i < ramp.size(); ++i)
+        {
+            ramp[i] = static_cast<float>(i);
+        }
+        EXPECT_EQ(ApplyDriftCorrection(ramp, 1, correction), correction);
+        ASSERT_EQ(ramp.size(), static_cast<size_t>(1024 - correction));
+        EXPECT_EQ(ramp.front(), 0.f);
+        EXPECT_EQ(ramp.back(), 1023.f);
+
+        for (size_t i = 1; i < ramp.size(); ++i)
+        {
+            const float step = ramp[i] - ramp[i - 1];
+            EXPECT_GT(step, 0.f) << i;
+            EXPECT_LE(step, 2.f) << i;
+        }
+    }
+    // short blocks: at most one slip per 4 frames
+    vector<float> tiny(4 * 2, 0.f);
+    EXPECT_EQ(ApplyDriftCorrection(tiny, 2, 5), 1);
+    EXPECT_EQ(tiny.size(), 3u * 2);
+    tiny.assign(3 * 2, 0.f);
+    EXPECT_EQ(ApplyDriftCorrection(tiny, 2, 1), 0);
+    EXPECT_EQ(tiny.size(), 3u * 2);
+    EXPECT_EQ(ApplyDriftCorrection(tiny, 2, 0), 0);
+}
+
+TEST(AirPlay2, DriftController)
+{
+    DriftController drift(48000);
+    EXPECT_FALSE(drift.HasEstimate());
+    EXPECT_EQ(drift.TakeCorrection(1024), 0);
+
+    int64_t now = 0;
+
+    // the measurements scatter by +- half a period of the output (a -4 .. +4 ms sawtooth):
+    // the middle of the range is the real error
+    const auto feed = [&drift, &now](int64_t errorNs, int64_t durationNs)
+        {
+            for (int64_t t = 0; t < durationNs; t += 2'000'000, now += 2'000'000)
+            {
+                drift.AddMeasurement(now, errorNs + (t / 2'000'000 % 5 - 2) * 2'000'000);
+            }
+        };
+
+    // 0.1 ms: nothing to correct
+    feed(100'000, 1'000'000'000);
+    ASSERT_TRUE(drift.HasEstimate());
+    EXPECT_NEAR(static_cast<double>(drift.ErrorNs()), 100'000., 1'000.);
+    EXPECT_EQ(drift.TakeCorrection(1024), 0);
+    EXPECT_EQ(drift.CorrectionPpm(), 0.);
+
+    // 0.3 ms is within the hysteresis: still nothing
+    feed(300'000, 2'000'000'000);
+    EXPECT_NEAR(static_cast<double>(drift.ErrorNs()), 300'000., 10'000.);
+    EXPECT_EQ(drift.TakeCorrection(1024), 0);
+
+    // 2 ms late: frames are dropped, at most 0.1 % (and accounted for at once)
+    drift.Reset();
+    feed(2'000'000, 200'000'000);
+    ASSERT_TRUE(drift.HasEstimate());
+    EXPECT_NEAR(static_cast<double>(drift.ErrorNs()), 2'000'000., 1'000.);
+
+    int dropped = 0;
+
+    for (int i = 0; i < 100; ++i)
+    {
+        const int frames = drift.TakeCorrection(1024);
+        EXPECT_GE(frames, 0);
+        EXPECT_LE(frames, 2);
+        dropped += frames;
+    }
+    EXPECT_GT(dropped, 30);
+    EXPECT_LE(dropped, 103);
+    EXPECT_NEAR(static_cast<double>(drift.ErrorNs()), 2'000'000. - dropped * 1e9 / 48000., 1'000.);
+    EXPECT_GT(drift.CorrectionPpm(), 0.);
+
+    // 3 ms early: frames are inserted
+    drift.Reset();
+    feed(-3'000'000, 200'000'000);
+    EXPECT_EQ(drift.TakeCorrection(1024), -1);
+    EXPECT_LT(drift.CorrectionPpm(), 0.);
+
+    // far off: resynchronize
+    drift.Reset();
+    feed(50'000'000, 200'000'000);
+    EXPECT_FALSE(drift.NeedsResync());
+    feed(50'000'000, 300'000'000);
+    EXPECT_TRUE(drift.NeedsResync());
+    feed(0, 300'000'000);
+    EXPECT_FALSE(drift.NeedsResync());
+}
+
+TEST(AirPlay2, FadeInAndConcealment)
+{
+    vector<float> block(256 * 2, 1.f);
+    FadeIn(block.data(), 2, 256, 128);
+    EXPECT_LT(block[0], 0.001f);
+    EXPECT_EQ(block[0], block[1]);
+
+    for (int i = 1; i < 128; ++i)
+    {
+        EXPECT_GT(block[i * 2], block[(i - 1) * 2]);
+    }
+    EXPECT_EQ(block[128 * 2], 1.f);
+    EXPECT_EQ(block.back(), 1.f);
+
+    // the audio before the gap continues (mirrored) and fades out, then there is silence
+    const vector<float> previous = { 0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f };
+    vector<float> out = { 9.f, 9.f };
+    ConcealGap(previous, 2, 10, 4, out);
+    ASSERT_EQ(out.size(), 2u + 20u);
+    EXPECT_EQ(out[0], 9.f);
+    EXPECT_NEAR(out[2], 0.3f, 0.05f);
+    EXPECT_NEAR(out[3], -0.3f, 0.05f);
+    EXPECT_GT(fabs(out[2]), fabs(out[4]));
+    EXPECT_GT(fabs(out[4]), fabs(out[6]));
+
+    for (size_t i = 2 + 3 * 2; i < out.size(); ++i)
+    {
+        EXPECT_EQ(out[i], 0.f);
+    }
+    // nothing to continue: silence
+    vector<float> silence;
+    ConcealGap({}, 2, 5, 4, silence);
+    EXPECT_EQ(silence, vector<float>(10, 0.f));
+}
+
+TEST(AirPlay2, SequenceGapDetector)
+{
+    SequenceGapDetector detector;
+    EXPECT_FALSE(detector.OnPacket(100).has_value());
+    EXPECT_FALSE(detector.OnPacket(101).has_value());
+
+    auto gap = detector.OnPacket(105);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_EQ(gap->first, 102);
+    EXPECT_EQ(gap->count, 3);
+
+    // late and resent packets
+    EXPECT_FALSE(detector.OnPacket(103).has_value());
+    EXPECT_FALSE(detector.OnPacket(105).has_value());
+
+    // the sequence number wraps around
+    detector.Reset();
+    EXPECT_FALSE(detector.OnPacket(65534).has_value());
+    gap = detector.OnPacket(1);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_EQ(gap->first, 65535);
+    EXPECT_EQ(gap->count, 2);
+
+    // a jump is a new position, not a loss
+    EXPECT_FALSE(detector.OnPacket(1000).has_value());
+    gap = detector.OnPacket(1002);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_EQ(gap->first, 1001);
+    EXPECT_EQ(gap->count, 1);
+}
+
+TEST(AirPlay2, RealtimeControlPackets)
+{
+    const auto request = BuildResendRequest(0x1234, 3);
+    const array<uint8_t, 8> expected = { 0x80, 0xD5, 0x00, 0x01, 0x12, 0x34, 0x00, 0x03 };
+    EXPECT_EQ(request, expected);
+
+    auto packet = MakeRealtimeSync(100000, 5'000'000'123ULL, 100000 + 77175, 0x0102030405060708ULL);
+
+    RealtimeSync sync;
+    ASSERT_TRUE(ParseRealtimeSync(packet.data(), packet.size(), sync));
+    EXPECT_EQ(sync.rtpTime, 100000u);
+    EXPECT_EQ(sync.networkNs, 5'000'000'123LL);
+    EXPECT_EQ(sync.currentRtp, 100000u + 77175u);
+    EXPECT_EQ(sync.clockId, 0x0102030405060708ULL);
+
+    EXPECT_FALSE(ParseRealtimeSync(packet.data(), 27, sync));
+    EXPECT_FALSE(ParseRealtimeSync(nullptr, 28, sync));
+
+    packet[1] = 0xD6;
+    EXPECT_FALSE(ParseRealtimeSync(packet.data(), packet.size(), sync));
+    packet[1] = 0xD7;
+
+    // network times which would overflow
+    PutBE(packet.data() + 8, 1ULL << 63, 8);
+    EXPECT_FALSE(ParseRealtimeSync(packet.data(), packet.size(), sync));
+}
+
+TEST(AirPlay2, PtpClockFiltersNetworkDelays)
+{
+    PtpClock clock;
+    static constexpr uint64_t id = 0xABCDEF0123456789ULL;
+
+    // "in the future": real PTP messages on the network can't interfere
+    int64_t local = LocalTimeNs() + 1'000'000'000'000LL;
+    int64_t trueOffset = 5'000'000'000LL;
+
+    const auto sync = [&clock, &local, &trueOffset](int64_t delayNs)
+        {
+            PtpMessage msg;
+            msg.type = 0;
+            msg.twoStep = false;
+            msg.clockId = id;
+            msg.originNs = local + trueOffset;
+            clock.OnMessage(msg, local + delayNs);
+            local += 125'000'000;
+        };
+    const auto offset = [&clock]()
+        {
+            int64_t value = 0;
+            EXPECT_TRUE(clock.GetOffset(id, value));
+            return value;
+        };
+
+    sync(0);
+    EXPECT_EQ(offset(), trueOffset);
+
+    // delay spikes (Wi-Fi) hardly move the estimate
+    for (int i = 0; i < 5; ++i)
+    {
+        sync(20'000'000);
+    }
+    EXPECT_LT(offset(), trueOffset);
+    EXPECT_GE(offset(), trueOffset - 200'000);
+
+    // a sample without delay is taken at once
+    sync(0);
+    EXPECT_EQ(offset(), trueOffset);
+
+    // the sender's clock is slower by 10 ppm: followed closely
+    for (int i = 0; i < 200; ++i)
+    {
+        trueOffset -= 1'250;    // 10 ppm of 125 ms
+        sync(0);
+    }
+    EXPECT_NEAR(static_cast<double>(offset()), static_cast<double>(trueOffset), 50'000.);
+
+    // the sender's clock is set back by a second: taken over after a few samples
+    trueOffset -= 1'000'000'000LL;
+
+    for (int i = 0; i < PtpClock::StepSamples - 1; ++i)
+    {
+        sync(0);
+    }
+    EXPECT_GT(offset(), trueOffset + 900'000'000LL);
+    sync(0);
+    EXPECT_EQ(offset(), trueOffset);
+}
+
+TEST(AirPlay2, PtpClockKeepsASilentClock)
+{
+    PtpClock clock;
+    const int64_t now = LocalTimeNs();
+
+    // clock 1 has been silent for a minute, clock 2 is active
+    // (clock 2 "in the future": real PTP messages on the network can't be more recent)
+    const int64_t future = now + 1'000'000'000'000LL;
+
+    PtpMessage msg;
+    msg.type = 0;
+    msg.clockId = 0x1111;
+    msg.originNs = 1'000'000'000LL;
+    clock.OnMessage(msg, now - 60'000'000'000LL);
+
+    msg.clockId = 0x2222;
+    msg.originNs = 9'000'000'000LL;
+    clock.OnMessage(msg, future);
+
+    // the anchors of clock 1 keep their timeline (no jump to clock 2)
+    int64_t offset = 0;
+    ASSERT_TRUE(clock.GetOffset(0x1111, offset));
+    EXPECT_EQ(offset, 1'000'000'000LL - (now - 60'000'000'000LL));
+
+    // without a clock id: the active clock
+    ASSERT_TRUE(clock.GetOffset(0, offset));
+    EXPECT_EQ(offset, 9'000'000'000LL - future);
+}
+
+TEST(AirPlay2, SessionAnchors)
+{
+    if (!Ap2Decoder::IsAvailable())
+    {
+        GTEST_SKIP() << "no AirPlay 2 decoder";
+    }
+    auto config = MakeShared<ValueCollection>();
+
+    Ap2SessionParams params;
+    params.type = StreamType::Buffered;
+    params.sharedKey = AirPlay2::Crypto::RandomBytes(32);
+    params.clientID = "127.0.0.1";
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x40000, params.format));
+
+    Ap2AudioSession session(config, params, nullptr);
+    EXPECT_FALSE(session.GetAnchor().has_value());
+    EXPECT_EQ(session.GetSamplingFreq(), 44100u);
+
+    int64_t error = 0;
+    EXPECT_FALSE(session.GetSyncError(error));
+
+    // SETRATEANCHORTIME (paused, so nothing is played)
+    session.SetRateAnchor(0., 12345u, 7'000'000'000LL, 0x42);
+    auto anchor = session.GetAnchor();
+    ASSERT_TRUE(anchor.has_value());
+    EXPECT_EQ(anchor->rtp, 12345u);
+    ASSERT_TRUE(anchor->networkNs.has_value());
+    EXPECT_EQ(anchor->networkNs.value(), 7'000'000'000LL);
+    EXPECT_EQ(anchor->clockId, 0x42u);
+    EXPECT_TRUE(anchor->fromSender);
+    EXPECT_FALSE(anchor->localNs.has_value());      // no PTP clock
+
+    // a rate change without a new anchor keeps it
+    session.SetRateAnchor(0., nullopt, nullopt, 0);
+    anchor = session.GetAnchor();
+    ASSERT_TRUE(anchor.has_value());
+    EXPECT_EQ(anchor->rtp, 12345u);
+
+    // the control port of a buffered stream has no timing packets
+    const auto sync = MakeRealtimeSync(1000, 1'000'000'000ULL, 1000 + 77175, 0x42);
+    session.OnControlPacket(sync.data(), sync.size());
+    EXPECT_EQ(session.GetAnchor()->rtp, 12345u);
+
+    // an immediate flush (skipping) waits for the next anchor
+    FlushRequest request;
+    request.untilSeq = 10;
+    session.FlushBuffered(request);
+    EXPECT_FALSE(session.GetAnchor().has_value());
+
+    session.Stop();
+}
+
+TEST(AirPlay2, RealtimeSessionTiming)
+{
+    if (!Ap2Decoder::IsAvailable())
+    {
+        GTEST_SKIP() << "no AirPlay 2 decoder";
+    }
+    auto config = MakeShared<ValueCollection>();
+
+    Ap2SessionParams params;
+    params.type = StreamType::Realtime;
+    params.sharedKey = AirPlay2::Crypto::RandomBytes(32);
+    params.clientID = "127.0.0.1";
+    ASSERT_TRUE(AudioFormatFromAirPlayFormat(0x40000, params.format));
+
+    Ap2AudioSession session(config, params, nullptr);
+    EXPECT_NE(session.GetDataPort(), 0);
+    EXPECT_NE(session.GetControlPort(), 0);
+    EXPECT_FALSE(session.GetAnchor().has_value());
+
+    // the sync packet: frame_1 (minus shairport-sync's correction) is heard at the network time
+    auto sync = MakeRealtimeSync(100000, 5'000'000'000ULL, 100000 + 77175, 0x77);
+    session.OnControlPacket(sync.data(), sync.size());
+
+    auto anchor = session.GetAnchor();
+    ASSERT_TRUE(anchor.has_value());
+    EXPECT_EQ(anchor->rtp, 100000u - Ap2AudioSession::RealtimeLatencyFudge);
+    ASSERT_TRUE(anchor->networkNs.has_value());
+    EXPECT_EQ(anchor->networkNs.value(), 5'000'000'000LL);
+    EXPECT_EQ(anchor->clockId, 0x77u);
+    EXPECT_TRUE(anchor->fromSender);
+
+    // the timestamps wrap around
+    sync = MakeRealtimeSync(5000, 6'000'000'000ULL, 5000 + 77175, 0x77);
+    session.OnControlPacket(sync.data(), sync.size());
+    EXPECT_EQ(session.GetAnchor()->rtp, 5000u - Ap2AudioSession::RealtimeLatencyFudge);
+
+    // garbage is ignored
+    const uint8_t garbage[3] = { 0x80, 0xD7, 0 };
+    session.OnControlPacket(garbage, sizeof(garbage));
+    EXPECT_EQ(session.GetAnchor()->networkNs.value(), 6'000'000'000LL);
+
+    const string info = session.GetConnectionInfo();
+    EXPECT_EQ(info.rfind("AirPlay 2 | realtime (RTP/UDP) | ALAC 44100 Hz, 16-bit, 2 ch", 0), 0u) << info;
+    EXPECT_NE(info.find("local timing"), string::npos) << info;   // no PTP clock
+
+    session.Stop();
+}
+
+TEST(AirPlay2, GroupAndSessionAreAnnounced)
+{
+    auto config = MakeShared<ValueCollection>();
+    VariantValue::Key("HWaddress").Set(config, vector<uint8_t>{ 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 });
+    VariantValue::Key("APname").Set(config, "Test"s);
+
+    Service service(config, nullptr);
+    const auto pi = VariantValue::Key("AirPlay2Pi").Get<string>(config);
+
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "gid"), pi);
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "gcgl"), "0");
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "flags"), "0x4");
+    EXPECT_EQ(service.StatusFlags(), 0x4u);
+
+    const auto makeSetup = [](const Plist& setup)
+        {
+            const Bytes body = setup.ToBinary();
+
+            Request request;
+            request.method = "SETUP";
+            request.path = "rtsp://127.0.0.1/1";
+            request.headers["content-type"] = "application/x-apple-binary-plist";
+            request.body.assign(body.begin(), body.end());
+            request.remoteAddr = "127.0.0.1";
+            request.localAddr = "127.0.0.1";
+            return request;
+        };
+
+    // phase 1 SETUP of a sender which plays to a group
+    constexpr const char* groupId = "F1E2D3C4-B5A6-4798-8899-AABBCCDDEEFF";
+    auto setup = Plist::Dict();
+    setup.Set("timingProtocol", Plist::String("PTP"));
+    setup.Set("groupUUID", Plist::String(groupId));
+    setup.Set("groupContainsGroupLeader", Plist::Bool(true));
+
+    auto connection = service.CreateConnection();
+    Response response;
+    ASSERT_TRUE(service.Handle(*connection, makeSetup(setup), response));
+    EXPECT_EQ(response.status, 200);
+    EXPECT_EQ(service.GroupId(), groupId);
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "gid"), groupId);
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "gcgl"), "1");
+
+    // an invalid group id is ignored
+    auto other = service.CreateConnection();
+    setup.Set("groupUUID", Plist::String("not a uuid; really"));
+    response = {};
+    ASSERT_TRUE(service.Handle(*other, makeSetup(setup), response));
+    EXPECT_EQ(service.GroupId(), groupId);
+    service.OnConnectionClosed(*other);
+    EXPECT_EQ(service.GroupId(), groupId);
+
+    if (Ap2Decoder::IsAvailable())
+    {
+        // an audio session is active
+        auto stream = Plist::Dict();
+        stream.Set("type", Plist::Integer(103));
+        stream.Set("audioFormat", Plist::UInteger(0x40000));
+        stream.Set("shk", Plist::Data(Bytes(32, 7)));
+        stream.Set("spf", Plist::Integer(352));
+
+        auto streams = Plist::Array();
+        streams.Append(move(stream));
+
+        auto streamSetup = Plist::Dict();
+        streamSetup.Set("streams", move(streams));
+
+        response = {};
+        ASSERT_TRUE(service.Handle(*connection, makeSetup(streamSetup), response));
+        EXPECT_EQ(response.status, 200);
+        ASSERT_NE(connection->Session(), nullptr);
+        EXPECT_EQ(service.StatusFlags(), 0x4u | (1u << 17));
+        EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "flags"), "0x20004");
+        EXPECT_EQ(TxtValue(service.RaopTxtRecords(), "sf"), "0x20004");
+    }
+
+    // the sender leaves
+    service.OnConnectionClosed(*connection);
+    EXPECT_EQ(service.StatusFlags(), 0x4u);
+    EXPECT_TRUE(service.GroupId().empty());
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "gid"), pi);
+    EXPECT_EQ(TxtValue(service.AirPlayTxtRecords(), "gcgl"), "0");
 }

@@ -1,5 +1,7 @@
 #include "airplay2/Ap2Decoder.h"
+#include "airplay2/Ap2Playback.h"
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <cstring>
 
 #ifdef SHAIRPORT_HAS_FFMPEG
@@ -101,6 +103,27 @@ namespace AirPlay2
             return x;
         }
 
+        // FFmpeg sample format to our sample type (false: not convertible by hand)
+        bool ToSampleType(int format, SampleType& type, bool& planar) noexcept
+        {
+            planar = av_sample_fmt_is_planar(static_cast<AVSampleFormat>(format)) != 0;
+
+            switch (static_cast<AVSampleFormat>(format))
+            {
+            case AV_SAMPLE_FMT_U8:
+            case AV_SAMPLE_FMT_U8P:   type = SampleType::U8;     return true;
+            case AV_SAMPLE_FMT_S16:
+            case AV_SAMPLE_FMT_S16P:  type = SampleType::S16;    return true;
+            case AV_SAMPLE_FMT_S32:
+            case AV_SAMPLE_FMT_S32P:  type = SampleType::S32;    return true;
+            case AV_SAMPLE_FMT_FLT:
+            case AV_SAMPLE_FMT_FLTP:  type = SampleType::Float;  return true;
+            case AV_SAMPLE_FMT_DBL:
+            case AV_SAMPLE_FMT_DBLP:  type = SampleType::Double; return true;
+            default:                  return false;
+            }
+        }
+
         class FfmpegDecoder : public Ap2Decoder
         {
         public:
@@ -123,7 +146,7 @@ namespace AirPlay2
                 Open();
             }
 
-            bool Decode(const uint8_t* data, size_t len, vector<int16_t>& pcm) override
+            bool Decode(const uint8_t* data, size_t len, vector<float>& pcm) override
             {
                 if (!m_ctx || !m_packet || !m_frame)
                 {
@@ -151,38 +174,34 @@ namespace AirPlay2
                 {
                     const int channels = FrameChannels(m_frame);
 
-                    if (channels <= 0 || channels > MaxChannels || m_frame->sample_rate <= 0 || m_frame->nb_samples <= 0)
+                    if (channels <= 0 || channels > MaxChannels || m_frame->sample_rate <= 0 || m_frame->nb_samples <= 0 ||
+                        m_frame->nb_samples > MaxFrameSamples)
                     {
                         // skipped (but the decoder's output is still drained)
                         av_frame_unref(m_frame);
                         continue;
                     }
-                    // the decoder may change its output within the stream (e.g. AAC with an
-                    // ADTS header or a program config element changes the channel count):
-                    // the resampler reads as many planes as it was configured for
-                    if (m_swr && (m_frame->format != m_swrFormat || m_frame->sample_rate != m_swrRate || channels != m_swrChannels))
+                    SampleType type = SampleType::S16;
+                    bool planar = false;
+                    bool converted = false;
+
+                    // mono / stereo at the stream's rate (always the case for AirPlay's ALAC and AAC-LC):
+                    // converted by hand, without resampling
+                    if (channels <= 2 && m_frame->sample_rate == m_format.sampleRate && ToSampleType(m_frame->format, type, planar))
                     {
-                        swr_free(&m_swr);
+                        converted = AppendStereoFloat(m_frame->extended_data, type, planar, channels, m_frame->nb_samples, pcm);
                     }
-                    if (!m_swr && !OpenResampler())
+                    else
                     {
-                        av_frame_unref(m_frame);
-                        return false;
-                    }
-                    const int maxOut = swr_get_out_samples(m_swr, m_frame->nb_samples);
-
-                    if (maxOut > 0)
-                    {
-                        const size_t offset = pcm.size();
-                        pcm.resize(offset + static_cast<size_t>(maxOut) * OutputChannels);
-                        uint8_t* out = reinterpret_cast<uint8_t*>(pcm.data() + offset);
-
-                        const int n = swr_convert(m_swr, &out, maxOut,
-                            const_cast<const uint8_t**>(m_frame->extended_data), m_frame->nb_samples);
-
-                        pcm.resize(offset + static_cast<size_t>(max(n, 0)) * OutputChannels);
+                        // more channels (downmix) or another rate (e.g. AAC with implicit SBR doubles it)
+                        converted = Resample(pcm);
                     }
                     av_frame_unref(m_frame);
+
+                    if (!converted)
+                    {
+                        return false;
+                    }
                 }
                 return ret == AVERROR(EAGAIN) || ret == AVERROR_EOF;
             }
@@ -239,20 +258,61 @@ namespace AirPlay2
 #endif
             }
 
+            // converts m_frame to stereo float at the stream's rate with swresample
+            bool Resample(vector<float>& pcm)
+            {
+                const int channels = FrameChannels(m_frame);
+
+                // the decoder may change its output within the stream (e.g. AAC with an
+                // ADTS header or a program config element changes the channel count):
+                // the resampler reads as many planes as it was configured for
+                if (m_swr && (m_frame->format != m_swrFormat || m_frame->sample_rate != m_swrRate || channels != m_swrChannels))
+                {
+                    swr_free(&m_swr);
+                }
+                if (!m_swr && !OpenResampler())
+                {
+                    return false;
+                }
+                const int maxOut = swr_get_out_samples(m_swr, m_frame->nb_samples);
+
+                if (maxOut <= 0)
+                {
+                    // everything is buffered in the resampler
+                    return maxOut == 0;
+                }
+                const size_t offset = pcm.size();
+                pcm.resize(offset + static_cast<size_t>(maxOut) * OutputChannels);
+                uint8_t* out = reinterpret_cast<uint8_t*>(pcm.data() + offset);
+
+                const int n = swr_convert(m_swr, &out, maxOut,
+                    const_cast<const uint8_t**>(m_frame->extended_data), m_frame->nb_samples);
+
+                pcm.resize(offset + static_cast<size_t>(max(n, 0)) * OutputChannels);
+                return n >= 0;
+            }
+
             bool OpenResampler()
             {
+                spdlog::info("AirPlay2: decoder output {} Hz, {} channels: converting to stereo {} Hz",
+                    m_frame->sample_rate, FrameChannels(m_frame), m_format.sampleRate);
 #ifdef AP2_HAS_CH_LAYOUT
                 AVChannelLayout outLayout;
                 av_channel_layout_default(&outLayout, OutputChannels);
 
-                if (swr_alloc_set_opts2(&m_swr, &outLayout, AV_SAMPLE_FMT_S16, OutputSampleRate,
-                    &m_frame->ch_layout, static_cast<AVSampleFormat>(m_frame->format), m_frame->sample_rate, 0, nullptr) < 0)
+                // a layout without channel order can't be remixed: assume the default order
+                AVChannelLayout inLayout;
+                av_channel_layout_default(&inLayout, m_frame->ch_layout.nb_channels);
+                const AVChannelLayout* in = m_frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC ? &inLayout : &m_frame->ch_layout;
+
+                if (swr_alloc_set_opts2(&m_swr, &outLayout, AV_SAMPLE_FMT_FLT, m_format.sampleRate,
+                    in, static_cast<AVSampleFormat>(m_frame->format), m_frame->sample_rate, 0, nullptr) < 0)
                 {
                     return false;
                 }
 #else
                 const int64_t inLayout = m_frame->channel_layout ? m_frame->channel_layout : av_get_default_channel_layout(m_frame->channels);
-                m_swr = swr_alloc_set_opts(nullptr, av_get_default_channel_layout(OutputChannels), AV_SAMPLE_FMT_S16, OutputSampleRate,
+                m_swr = swr_alloc_set_opts(nullptr, av_get_default_channel_layout(OutputChannels), AV_SAMPLE_FMT_FLT, m_format.sampleRate,
                     inLayout, static_cast<AVSampleFormat>(m_frame->format), m_frame->sample_rate, 0, nullptr);
 
                 if (!m_swr)
@@ -293,6 +353,8 @@ namespace AirPlay2
 
             static constexpr size_t MaxPacketSize = 64 * 1024;
             static constexpr int MaxChannels = 8;
+            // ALAC frames have up to 4096 samples (AirPlay uses 352), AAC 1024 (2048 with SBR)
+            static constexpr int MaxFrameSamples = 16384;
 
             const AudioFormat   m_format;
             AVCodecContext*     m_ctx{ nullptr };

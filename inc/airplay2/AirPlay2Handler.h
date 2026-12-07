@@ -143,6 +143,12 @@ namespace AirPlay2
         // 64-bit AirPlay feature flags
         uint64_t Features() const;
 
+        // status flags ("flags" / "sf" TXT records, /info): audio cable attached, a session is active
+        uint32_t StatusFlags() const noexcept;
+
+        // multi-room: the group the receiver has joined (groupUUID of the sender's SETUP), empty if none
+        std::string GroupId() const;
+
         // TXT records of the "_airplay._tcp" service
         TxtRecords AirPlayTxtRecords() const;
         // additional TXT records of the "_raop._tcp" service in AirPlay 2 mode
@@ -191,6 +197,7 @@ namespace AirPlay2
         void StartEventChannel(Connection& connection, const std::string& remoteAddr);
         std::shared_ptr<PtpClock> GetClock();
         void EndSession(Connection& connection);
+        void LeaveGroup(const Connection& connection);
 
         std::string PublicKeyHex() const;
 
@@ -204,6 +211,15 @@ namespace AirPlay2
 
         std::mutex                          m_mtxClock;
         std::shared_ptr<PtpClock>           m_clock;
+
+        // multi-room group of the sender (shairport-sync announces it as "gid" / "gcgl")
+        mutable std::mutex                  m_mtxGroup;
+        std::string                         m_groupId;
+        bool                                m_groupContainsLeader{ false };
+        const Connection*                   m_groupOwner{ nullptr };
+
+        // number of audio sessions (status flag "ReceiverSessionIsActive")
+        std::atomic_int                     m_activeSessions{ 0 };
 
         const std::shared_ptr<RemoteState>  m_remote;
     };

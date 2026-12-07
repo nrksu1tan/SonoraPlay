@@ -29,7 +29,8 @@ namespace AirPlay2
         constexpr uint64_t FeatureProgress = 1ULL << 16;
         constexpr uint64_t FeatureText = 1ULL << 17;
 
-        constexpr uint32_t StatusFlags = 0x4; // audio cable attached
+        constexpr uint32_t StatusAudioCableAttached = 1u << 2;
+        constexpr uint32_t StatusReceiverSessionIsActive = 1u << 17;
         constexpr const char* Model = "ShairportQt";
         constexpr const char* OsVersion = "15.0";
         constexpr const char* FirmwareVersion = "p20.78100.3";
@@ -48,6 +49,13 @@ namespace AirPlay2
         {
             return VariantValue::Key("HasPassword").TryGet<bool>(config).value_or(false) &&
                 !VariantValue::Key("Password").TryGet<string>(config).value_or(string{}).empty();
+        }
+
+        // the groupUUID of a SETUP is announced in the TXT records: only UUID characters
+        bool IsValidGroupId(const string& id) noexcept
+        {
+            return !id.empty() && id.size() <= 64 &&
+                all_of(id.begin(), id.end(), [](char c) { return isxdigit(static_cast<unsigned char>(c)) || c == '-'; });
         }
 
         string ToHex(const Bytes& data, bool upper = false, const char* separator = "")
@@ -301,7 +309,12 @@ namespace AirPlay2
         if (m_open)
         {
             m_open = false;
-            m_socket.shutdown();
+
+            // (not socket::shutdown(): sockpp releases the handle there, it would never be closed)
+            if (m_socket.is_open())
+            {
+                ::shutdown(m_socket.handle(), SHUT_RDWR);
+            }
         }
         m_socket.close();
     }
@@ -476,13 +489,50 @@ namespace AirPlay2
     uint64_t Service::Features() const
     {
         uint64_t features = BaseFeatures;
-        const bool noMetaInfo = VariantValue::Key("NoMetaInfo").TryGet<bool>(m_config).value_or(false);
 
-        if (!noMetaInfo)
+        // metadata (SET_PARAMETER with DMAP, artwork, progress) goes the same way as with AirPlay 1:
+        // the same rule as RaopServer's "et"/"md" records
+        const bool metaInfo = !VariantValue::Key("NoMetaInfo").TryGet<bool>(m_config).value_or(false) ||
+            VariantValue::Key("ForceMetaInfo").TryGet<bool>(m_config).value_or(false);
+
+        if (metaInfo)
         {
             features |= FeatureArtwork | FeatureProgress | FeatureText;
         }
         return features;
+    }
+
+    uint32_t Service::StatusFlags() const noexcept
+    {
+        uint32_t flags = StatusAudioCableAttached;
+
+        if (m_activeSessions.load() > 0)
+        {
+            flags |= StatusReceiverSessionIsActive;
+        }
+        return flags;
+    }
+
+    string Service::GroupId() const
+    {
+        const lock_guard<mutex> guard(m_mtxGroup);
+        return m_groupId;
+    }
+
+    void Service::LeaveGroup(const Connection& connection)
+    {
+        const lock_guard<mutex> guard(m_mtxGroup);
+
+        if (m_groupOwner == &connection)
+        {
+            if (!m_groupId.empty())
+            {
+                spdlog::debug("AirPlay2: left group {}", m_groupId);
+            }
+            m_groupId.clear();
+            m_groupContainsLeader = false;
+            m_groupOwner = nullptr;
+        }
     }
 
     string Service::PublicKeyHex() const
@@ -500,8 +550,16 @@ namespace AirPlay2
             fex[i] = static_cast<uint8_t>(features >> (8 * i));
         }
         char flags[16];
-        snprintf(flags, sizeof(flags), "0x%X", StatusFlags);
+        snprintf(flags, sizeof(flags), "0x%X", StatusFlags());
 
+        // multi-room: a receiver which plays with a group announces the group's id (else its own)
+        string groupId;
+        bool groupContainsLeader = false;
+        {
+            const lock_guard<mutex> guard(m_mtxGroup);
+            groupId = m_groupId.empty() ? m_pi : m_groupId;
+            groupContainsLeader = !m_groupId.empty() && m_groupContainsLeader;
+        }
         TxtRecords records;
 
         records.emplace_back("acl", "0");
@@ -511,9 +569,9 @@ namespace AirPlay2
         records.emplace_back("features", Hex32(features) + ","s + Hex32(features >> 32));
         records.emplace_back("rsf", "0x0");
         records.emplace_back("flags", flags);
-        records.emplace_back("gid", m_pi);
+        records.emplace_back("gid", groupId);
         records.emplace_back("igl", "0");
-        records.emplace_back("gcgl", "0");
+        records.emplace_back("gcgl", groupContainsLeader ? "1" : "0");
         records.emplace_back("model", Model);
         records.emplace_back("protovers", "1.1");
         records.emplace_back("pi", m_pi);
@@ -531,7 +589,7 @@ namespace AirPlay2
     {
         const uint64_t features = Features();
         char flags[16];
-        snprintf(flags, sizeof(flags), "0x%X", StatusFlags);
+        snprintf(flags, sizeof(flags), "0x%X", StatusFlags());
 
         TxtRecords records;
 
@@ -692,13 +750,24 @@ namespace AirPlay2
         {
             response.status = 501;
         }
-        // SETPEERS(X): we only listen passively to the PTP master, nothing to do
+        else if (m == "SETPEERS" || m == "SETPEERSX")
+        {
+            // the PTP peers of the group: we follow the master passively (the clock of the anchors),
+            // so the list is only logged
+            Plist peers;
+
+            if (Plist::FromBinary(request.body, peers) && peers.IsArray())
+            {
+                spdlog::debug("AirPlay2: {} with {} peers", m, peers.Size());
+            }
+        }
         return true;
     }
 
     void Service::OnConnectionClosed(Connection& connection)
     {
         EndSession(connection);
+        LeaveGroup(connection);
         connection.StopEventChannel();
     }
 
@@ -731,7 +800,7 @@ namespace AirPlay2
 
         info.Set("features", Plist::UInteger(features));
         info.Set("featuresEx", Plist::String(Base64NoPad(fex, sizeof(fex))));
-        info.Set("statusFlags", Plist::UInteger(StatusFlags));
+        info.Set("statusFlags", Plist::UInteger(StatusFlags()));
         info.Set("deviceID", Plist::String(m_deviceId));
         info.Set("pi", Plist::String(m_pi));
         info.Set("psi", Plist::String(m_psi));
@@ -891,6 +960,27 @@ namespace AirPlay2
         {
             spdlog::warn("AirPlay2: unsupported timing protocol \"{}\"", timingProtocol);
         }
+        if (setup.Has("groupUUID"))
+        {
+            // multi-room: the receiver joins the sender's group (as shairport-sync does)
+            const string& groupId = setup.Get("groupUUID").AsString();
+
+            if (IsValidGroupId(groupId))
+            {
+                const bool containsLeader = setup.Get("groupContainsGroupLeader").AsBool(false);
+                {
+                    const lock_guard<mutex> guard(m_mtxGroup);
+                    m_groupId = groupId;
+                    m_groupContainsLeader = containsLeader;
+                    m_groupOwner = &connection;
+                }
+                spdlog::info("AirPlay2: joined group {}{}", groupId, containsLeader ? " (with a group leader)" : "");
+            }
+            else
+            {
+                spdlog::warn("AirPlay2: SETUP with an invalid groupUUID");
+            }
+        }
         auto clock = GetClock();
 
         if (!clock->IsListening())
@@ -972,6 +1062,18 @@ namespace AirPlay2
         {
             params.format.framesPerPacket = static_cast<int>(stream.Get("spf").AsInt(params.format.framesPerPacket));
         }
+        if (params.type == StreamType::Realtime)
+        {
+            // the sender's control port: lost packets are requested there
+            const uint64_t controlPort = stream.Get("controlPort").AsUInt(0);
+
+            if (controlPort > 0 && controlPort <= 65535)
+            {
+                params.remoteControlPort = static_cast<uint16_t>(controlPort);
+            }
+            spdlog::debug("AirPlay2: realtime stream, sender's control port {}, latency {} - {} frames", params.remoteControlPort,
+                stream.Get("latencyMin").AsInt(0), stream.Get("latencyMax").AsInt(0));
+        }
         if ((params.format.sampleRate != 44100 && params.format.sampleRate != 48000) ||
             params.format.framesPerPacket <= 0 || params.format.framesPerPacket > 8192)
         {
@@ -994,6 +1096,7 @@ namespace AirPlay2
             return;
         }
         connection.m_session = session;
+        ++m_activeSessions;
 
         if (m_host)
         {
@@ -1027,6 +1130,7 @@ namespace AirPlay2
 
         if (session)
         {
+            --m_activeSessions;
             session->Stop();
 
             if (m_host)
@@ -1047,6 +1151,7 @@ namespace AirPlay2
             return;
         }
         EndSession(connection);
+        LeaveGroup(connection);
         connection.StopEventChannel();
     }
 
