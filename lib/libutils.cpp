@@ -149,6 +149,11 @@ void EnableLogToFile(bool enable, const char* logFileName /* = nullptr */)
 			// add file-sink
 			auto fileSink = make_shared<spdlog::sinks::rotating_file_sink_mt>(logPath, 100 * 1024, 5, false);
 			logger->sinks().emplace_back(move(fileSink));
+
+			// a crash or a killed process must not lose the log: warnings are written right away, the rest every second
+			logger->flush_on(spdlog::level::level_enum::warn);
+			spdlog::flush_every(std::chrono::seconds(1));
+
 			fileLoggerEnabled = true;
 		}
 	}

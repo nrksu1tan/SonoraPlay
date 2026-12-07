@@ -10,6 +10,8 @@
 #include <list>
 #include "crypto.h"
 #include "IAudioSession.h"
+#include "PcmTools.h"
+#include <chrono>
 
 class AlacDecoder;
 
@@ -50,12 +52,16 @@ private:
 
     void AlacDecode(std::unique_ptr<RtpPacket>& packet);
 
+    // true while it's worth waiting for the resend of a missing packet (call with m_mtxQueue locked)
+    bool WaitForResend(uint16_t missingSeq, short count, bool outputRunning) noexcept;
+
+    // writes a decoded packet to the output: fades, clock-drift correction, concealment of lost packets
+    void WritePcm(BlobStream& stream, const uint8_t* data, size_t size, bool outputRunning, size_t lostPackets, size_t queuedBytes) noexcept;
+
     // true if a FLUSH in progress discards the packet with this sequence number (call with m_mtxQueue locked)
     bool IsFlushed(uint16_t seq) const noexcept;
 
     void Shutdown() noexcept;
-
-    static int16_t ApplyVolumeToChannel(const int16_t in, const double lfVolume, double& e);
 
 private:
     class ResendRequest
@@ -124,4 +130,22 @@ private:
     std::atomic_int64_t                     m_pendingData;
 
     std::atomic_bool                        m_isPlaying{ false };
+
+    // the PCM pipe to the audio output (set by the queue thread, guarded by m_mtxQueue)
+    SharedPtr<BlobStream>                   m_streamPCM;
+    // set by Flush(): the output was discarded, start the next audio with a fade-in
+    std::atomic_bool                        m_outputDiscarded{ false };
+
+    // a packet the queue thread waits for (guarded by m_mtxQueue)
+    bool                                    m_gapPending{ false };
+    uint16_t                                m_gapSeq{ 0 };
+    std::chrono::steady_clock::time_point   m_gapSince;
+    std::chrono::steady_clock::time_point   m_gapLastRequest;
+
+    // queue thread only
+    std::vector<int16_t>                    m_lastFrame;
+    size_t                                  m_lastFrameCount{ 0 };
+    bool                                    m_fadeInNext{ true };
+    std::vector<int16_t>                    m_pcmScratch;
+    PcmTools::DriftCorrector                m_drift;
 };

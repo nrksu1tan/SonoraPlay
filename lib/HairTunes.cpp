@@ -24,6 +24,22 @@ namespace
 
     // m_flush value that discards every queued packet
     constexpr unsigned int FLUSH_ALL = 0xffffffff;
+
+    // how long a missing packet is waited for at most, and how often its resend is requested
+    constexpr auto MAX_RESEND_WAIT = 1500ms;
+    constexpr auto RESEND_RETRY_INTERVAL = 100ms;
+
+    // stop waiting for a resend before the sound card runs out of audio
+    constexpr auto MIN_OUTPUT_RESERVE = 40ms;
+
+    // longer gaps (~250 ms at 352 frames per packet) are skipped instead of concealed
+    constexpr size_t MAX_CONCEALED_PACKETS = 32;
+
+    float VolumeToGain(int64_t volumeDb) noexcept
+    {
+        // volume in dB * 1000; -144 dB means mute
+        return volumeDb <= -144000 ? 0.f : static_cast<float>(pow(10.0, volumeDb * 0.00005));
+    }
 }
 
 HairTunes::HairTunes(const SharedPtr<IValueCollection> config, SharedPtr<IValueCollection>&& client)
@@ -138,7 +154,7 @@ HairTunes::HairTunes(const SharedPtr<IValueCollection> config, SharedPtr<IValueC
         // start the main thread
         m_queueThread = make_unique<thread>([this]()
         {
-            const SuspendInhibitor suspendInhibitor{ "ShairportQt", "Playing" };
+            const SuspendInhibitor suspendInhibitor{ "Sonora Play", "Playing" };
             RunQueue();
         });
     }
@@ -410,13 +426,8 @@ void HairTunes::RunQueue() noexcept
 
     const VariantValue::Key keyVolume("Volume");
 
-    // volume db (factored 1000)
+    // volume db (factored 1000): the audio output applies it in float, the PCM stays untouched here
     int64_t volumeDb = keyVolume.Get<int64_t>(m_config);
-   
-    double lfVolume = pow(10.0, volumeDb * 0.00005);
-    assert(lfVolume > 0. && lfVolume <= 1.);
-    double eChannelOne = 0.;
-    double eChannelTwo = 0.;
 
     future<int> playAudio;
     SharedPtr<BlobStream> streamPCM;
@@ -426,12 +437,18 @@ void HairTunes::RunQueue() noexcept
         streamPCM = MakeShared<BlobStream>();
 
         streamPCM->SetMode(BlobStream::Mode::pipeOpen);
+        streamPCM->SetGain(VolumeToGain(volumeDb));
 
         AlsaAudio::WaveHeader hdrWav;
 
         // prepare the audio paramaters
         hdrWav.init(m_samplingRate, SAMPLE_SIZE, NUM_CHANNELS);
         streamPCM->Write(&hdrWav, hdrWav.mySize(), nullptr);
+
+        m_lastFrame.assign(m_frameBytes / sizeof(int16_t), 0);
+
+        // room for one more frame (clock-drift correction)
+        m_pcmScratch.assign(m_frameBytes / sizeof(int16_t) + NUM_CHANNELS, 0);
     }
     catch(...)
     {
@@ -440,6 +457,8 @@ void HairTunes::RunQueue() noexcept
     }
 
     unique_lock<mutex> sync(m_mtxQueue);
+
+    m_streamPCM = streamPCM;
 
     while (!m_stopThread)
     {
@@ -452,22 +471,31 @@ void HairTunes::RunQueue() noexcept
         
         do
         {
+            // packets missing behind the front packet that won't come anymore
+            size_t lostPackets = 0;
+
             if (!m_flush && m_packetQueue.size() > 1)
             {
                 // navigate to 2nd item in queue
                 auto secondItem = m_packetQueue.begin();
                 ++secondItem;
 
-                const short diffSeq = (secondItem->get()->getSeqNo() - m_packetQueue.front()->getSeqNo());
+                const uint16_t frontSeq = m_packetQueue.front()->getSeqNo();
+                const short diffSeq = static_cast<short>(secondItem->get()->getSeqNo() - frontSeq);
 
-                // try to request packets again, if lost
                 if (diffSeq > 1)
                 {
-                    if (AsyncRequestResend(m_packetQueue.front()->getSeqNo() + 1, diffSeq - 1))
+                    // try to request packets again, if lost
+                    if (WaitForResend(static_cast<uint16_t>(frontSeq + 1), static_cast<short>(diffSeq - 1), playAudio.valid()))
                     {
-                        spdlog::debug("wait until packet {} will arrive", m_packetQueue.front()->getSeqNo() + 1);
+                        spdlog::debug("wait until packet {} will arrive", frontSeq + 1);
                         break;
                     }
+                    lostPackets = static_cast<size_t>(diffSeq - 1);
+                }
+                else
+                {
+                    m_gapPending = false;
                 }
             }
             // dequeue packet
@@ -476,7 +504,8 @@ void HairTunes::RunQueue() noexcept
 
             const uint16_t seq = packet->getSeqNo();
 
-            m_lastPlayedSeq = seq;
+            // lost packets count as played: a resend arriving after all is dropped, not played out of order
+            m_lastPlayedSeq = static_cast<uint16_t>(seq + lostPackets);
             m_hasLastPlayedSeq = true;
 
             if (IsFlushed(seq))
@@ -486,11 +515,21 @@ void HairTunes::RunQueue() noexcept
                 continue;
             }
 
+            // audio still waiting in the queue (for the clock-drift correction)
+            const size_t queuedBytes = m_packetQueue.size() * static_cast<size_t>(m_frameBytes);
+
             // unlock the queue
             sync.unlock();
 
             try
             {
+                if (m_outputDiscarded.exchange(false))
+                {
+                    // after a FLUSH the output starts again from silence
+                    m_fadeInNext = true;
+                    m_lastFrameCount = 0;
+                    m_drift.Reset();
+                }
                 AlacDecode(packet);
 
                 if (packet->size() >= 4 && packet->size() <= m_frameBytes)
@@ -521,44 +560,24 @@ void HairTunes::RunQueue() noexcept
                     bool hasSoundData = false;
 
                     const size_t sampleCount = packet->size() >> NUM_CHANNELS;
-                    const int16_t* inptr = (const int16_t*) packet->data();
+                    const uint32_t* inptr = (const uint32_t*) packet->data();
 
-                    // 0 db doesn't need to be applied
-                    if (volumeDb != 0)
+                    for (size_t i = 0; i < sampleCount; i++)
                     {
-                        int16_t* outptr = (int16_t*)packet->data();
-
-                        for (size_t i = 0; i < sampleCount; i++)
+                        // both channels of a frame at once
+                        if (*inptr++)
                         {
-                            if (!hasSoundData)
-                            {
-                                if (*inptr || *(inptr+1))
-                                {
-                                    hasSoundData = true;
-                                }
-                            }
-                            *outptr++ = ApplyVolumeToChannel(*inptr++, lfVolume, eChannelOne);
-                            *outptr++ = ApplyVolumeToChannel(*inptr++, lfVolume, eChannelTwo);
-                        }
-                    }
-                    else
-                    {
-                        for (size_t i = 0; i < sampleCount; i++)
-                        {
-                            if (*inptr++ || *inptr++)
-                            {
-                                hasSoundData = true;
-                                break;
-                            }
+                            hasSoundData = true;
+                            break;
                         }
                     }
 
-                    ULONG written = static_cast<ULONG>(packet->size());
+                    const ULONG written = static_cast<ULONG>(packet->size());
 
                     if (!mute)
                     {
                         // write PCM data to sound-buffer, finally
-                        streamPCM->Write(packet->data(), written, &written);
+                        WritePcm(*streamPCM, packet->data(), packet->size(), playAudio.valid(), lostPackets, queuedBytes);
                     }
                     if (hasSoundData)
                     {
@@ -590,8 +609,9 @@ void HairTunes::RunQueue() noexcept
                 }
                 else
                 {
-                    // the frame couldn't be decoded: skip it rather than play noise
+                    // the frame couldn't be decoded: play it like a lost packet rather than noise
                     spdlog::debug("dropping undecodable packet {}", seq);
+                    WritePcm(*streamPCM, nullptr, 0, playAudio.valid(), lostPackets + 1, queuedBytes);
                 }
                 PutPacketToPool(move(packet));
 
@@ -610,14 +630,13 @@ void HairTunes::RunQueue() noexcept
             {
             }
 
-            // calculate volume as long as we're unlocked
+            // pick up volume changes as long as we're unlocked
             const int64_t volumeDbNew = keyVolume.Get<int64_t>(m_config);
 
             if (volumeDb != volumeDbNew)
             {
                 volumeDb = volumeDbNew;
-                lfVolume = pow(10.0, volumeDb * 0.00005);
-                assert(lfVolume > 0. && lfVolume <= 1.);
+                streamPCM->SetGain(VolumeToGain(volumeDb));
             }
 
             // lock before we loop
@@ -626,6 +645,9 @@ void HairTunes::RunQueue() noexcept
             : m_packetQueue.size() > m_lowLevelQueue);
     }
     assert(m_packetQueue.empty());
+
+    m_streamPCM.Clear();
+    sync.unlock();
 
     streamPCM->SetMode(BlobStream::Mode::pipeClosed);
 
@@ -637,6 +659,121 @@ void HairTunes::RunQueue() noexcept
             {
                 break;
             }
+        }
+    }
+}
+
+bool HairTunes::WaitForResend(uint16_t missingSeq, short count, bool outputRunning) noexcept
+{
+    const auto now = chrono::steady_clock::now();
+
+    if (!m_gapPending || m_gapSeq != missingSeq)
+    {
+        // a new gap
+        m_gapPending        = true;
+        m_gapSeq            = missingSeq;
+        m_gapSince          = now;
+        m_gapLastRequest    = now;
+
+        if (!AsyncRequestResend(missingSeq, count))
+        {
+            // too many packets missing to be recovered in time: don't wait
+            m_gapPending = false;
+            return false;
+        }
+        return true;
+    }
+    // Still missing: wait as long as the sound card has enough audio left to bridge the wait.
+    // Waiting longer would stall playback; then the packets count as lost (and are concealed).
+    const size_t pcmBytes = m_streamPCM ? m_streamPCM->GetSize() : 0;
+    const auto reserve = chrono::milliseconds(static_cast<int64_t>(pcmBytes * 1000 / (static_cast<size_t>(m_samplingRate) * SAMPLE_FACTOR)));
+
+    if (now - m_gapSince < MAX_RESEND_WAIT && (!outputRunning || reserve > MIN_OUTPUT_RESERVE))
+    {
+        if (now - m_gapLastRequest >= RESEND_RETRY_INTERVAL)
+        {
+            // the request or the resent packet itself may have been lost
+            m_gapLastRequest = now;
+            AsyncRequestResend(missingSeq, count);
+        }
+        return true;
+    }
+    spdlog::debug("packets {} - {} are lost", missingSeq, static_cast<uint16_t>(missingSeq + count - 1));
+    m_gapPending = false;
+
+    return false;
+}
+
+void HairTunes::WritePcm(BlobStream& stream, const uint8_t* data, size_t size, bool outputRunning, size_t lostPackets, size_t queuedBytes) noexcept
+{
+    const size_t fadeFrames = static_cast<size_t>(m_samplingRate) / 500;    // 2 ms
+    const size_t lastFrameCapacity = m_lastFrame.size() / NUM_CHANNELS;
+
+    if (data && size >= SAMPLE_FACTOR)
+    {
+        int16_t* samples = m_pcmScratch.data();
+        size_t frames = min(size / SAMPLE_FACTOR, lastFrameCapacity);
+
+        memcpy(samples, data, frames * SAMPLE_FACTOR);
+
+        if (m_fadeInNext)
+        {
+            PcmTools::FadeIn(samples, frames, NUM_CHANNELS, fadeFrames);
+            m_fadeInNext = false;
+        }
+
+        if (outputRunning)
+        {
+            // keep the amount of buffered audio steady although the sender's and the sound card's clocks differ
+            const double bufferedMs = double(stream.GetSize() + queuedBytes) * 1000. / (double(m_samplingRate) * SAMPLE_FACTOR);
+
+            switch (m_drift.Update(bufferedMs, double(frames), double(m_samplingRate)))
+            {
+            case -1:
+                frames = PcmTools::DropFrame(samples, frames, NUM_CHANNELS, frames / 2);
+                break;
+
+            case +1:
+                frames = PcmTools::InsertFrame(samples, frames, NUM_CHANNELS, frames / 2);
+                break;
+
+            default:
+                break;
+            }
+        }
+        else
+        {
+            m_drift.Reset();
+        }
+        stream.Write(samples, static_cast<ULONG>(frames * SAMPLE_FACTOR), nullptr);
+
+        // the end of this packet: the source for concealing a lost packet
+        m_lastFrameCount = min(frames, lastFrameCapacity);
+        memcpy(m_lastFrame.data(), samples + (frames - m_lastFrameCount) * NUM_CHANNELS, m_lastFrameCount * SAMPLE_FACTOR);
+    }
+
+    if (lostPackets && outputRunning)
+    {
+        if (lostPackets > MAX_CONCEALED_PACKETS)
+        {
+            // too long to fill in: skip it, and start the next audio without a click
+            m_fadeInNext = true;
+            m_drift.Reset();
+        }
+        else
+        {
+            // keeps the timing: the lost audio is replaced by the last audio fading out, then silence
+            const size_t frames = lastFrameCapacity;
+
+            for (size_t i = 0; i < lostPackets; ++i)
+            {
+                PcmTools::ConcealFrame(i == 0 && m_lastFrameCount ? m_lastFrame.data() : nullptr, m_lastFrameCount,
+                    NUM_CHANNELS, m_pcmScratch.data(), frames);
+
+                stream.Write(m_pcmScratch.data(), static_cast<ULONG>(frames * SAMPLE_FACTOR), nullptr);
+            }
+            m_lastFrameCount = 0;
+            m_fadeInNext = true;
         }
     }
 }
@@ -668,6 +805,14 @@ void HairTunes::RequestResend(const USHORT nSeq, const short nCount) noexcept
 void HairTunes::Flush(unsigned int seq /*= 0*/) noexcept
 {
     unique_lock<mutex> sync(m_mtxQueue);
+
+    if (m_streamPCM)
+    {
+        // pause, seek, next track: what is waiting for the sound card must not be heard anymore either
+        m_streamPCM->Discard(AlsaAudio::WaveHeader{}.mySize());
+        m_outputDiscarded = true;
+    }
+    m_gapPending = false;
 
     if (m_packetQueue.empty())
     {
@@ -765,7 +910,7 @@ void HairTunes::QueuePacket(unique_ptr<RtpPacket>&& p, bool isResendPacket)
                         // expected sequence
                         m_packetQueue.emplace_back(move(p));
 
-                        if (m_packetQueue.size() > m_highLevelQueue)
+                        if (m_packetQueue.size() > m_lowLevelQueue)
                         {
                             m_condQueue.NotifyAndUnlock(sync);
                         }
@@ -789,7 +934,7 @@ void HairTunes::QueuePacket(unique_ptr<RtpPacket>&& p, bool isResendPacket)
                             m_packetQueue.emplace_back(move(p));
                             spdlog::debug("requested resend {} -> {}", backSeqNo+1, nCurSeq-1);
                             
-                            if (m_packetQueue.size() > m_highLevelQueue)
+                            if (m_packetQueue.size() > m_lowLevelQueue)
                             {
                                 m_condQueue.NotifyAndUnlock(sync);
                             }                        
@@ -819,7 +964,7 @@ void HairTunes::QueuePacket(unique_ptr<RtpPacket>&& p, bool isResendPacket)
                             spdlog::debug("insert seq {} before seq {}", nCurSeq, i->get()->getSeqNo());
                             m_packetQueue.emplace(i, move(p));
                             
-                            if (m_packetQueue.size() > m_highLevelQueue)
+                            if (m_packetQueue.size() > m_lowLevelQueue)
                             {
                                 m_condQueue.NotifyAndUnlock(sync);
                             }
@@ -907,18 +1052,5 @@ unsigned int HairTunes::GetControlPort() const noexcept
 unsigned int HairTunes::GetTimingPort() const noexcept
 {
      return m_timingEndpoint->GetPort();
-}
-
-int16_t HairTunes::ApplyVolumeToChannel(const int16_t in, const double lfVolume, double& e)
-{
-    if (0 == in)
-    {
-        e = 0;
-        return 0;
-    }
-    const double qOut = ((double(in)) * lfVolume) + e;
-    const int16_t out = int16_t(floor(qOut + 0.5));
-    e = qOut - (double(out));
-    return out;
 }
 
