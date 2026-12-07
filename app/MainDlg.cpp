@@ -20,6 +20,8 @@
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QFileInfo>
+#include <QElapsedTimer>
+#include <QLayout>
 #include <QScopeGuard>
 #include <QShortcut>
 #include <QKeySequence>
@@ -37,7 +39,10 @@
 #include "audio/PlaySound.h"
 #include "AppInfo.h"
 #include "AppSettings.h"
+#include "ConnectionInfo.h"
+#include "MiniPlayerPolicy.h"
 #include "SettingsDlg.h"
+#include "Volume.h"
 #include "UpdateChecker.h"
 #include "ui/AppIcon.h"
 #include "ui/Controls.h"
@@ -155,91 +160,6 @@ namespace
         return QString::fromUtf8(utf8);
     }
 
-    // "AirPlay 2 | buffered (TCP) | AAC 44100 Hz, 16-bit, 2 ch | ..." -> "AirPlay 2 | AAC 44100 Hz, 16-bit, 2 ch"
-    QString ShortConnectionInfo(const QString& info)
-    {
-        const QStringList parts = info.split(QStringLiteral(" | "), Qt::SkipEmptyParts);
-
-        if (parts.isEmpty())
-        {
-            return {};
-        }
-        QString result = parts.front();
-
-        for (int i = 1; i < parts.size(); ++i)
-        {
-            if (parts[i].contains(QStringLiteral(" Hz")))
-            {
-                result += QStringLiteral(" | ") + parts[i];
-                break;
-            }
-        }
-        return result;
-    }
-
-    // "AirPlay 2 | buffered (TCP) | ALAC 48000 Hz, 24-bit, 2 ch -> ... | ..." -> "AirPlay 2 · ALAC 48 kHz · 24-bit"
-    QString CompactConnectionInfo(const QString& info)
-    {
-        const QStringList parts = info.split(QStringLiteral(" | "), Qt::SkipEmptyParts);
-
-        if (parts.isEmpty())
-        {
-            return {};
-        }
-        const QString dot = QStringLiteral(" \u00B7 ");
-
-        // "AirPlay 1 (RAOP)" -> "AirPlay 1"
-        QString protocol = parts.front();
-        const qsizetype bracket = protocol.indexOf(QStringLiteral(" ("));
-
-        if (bracket > 0)
-        {
-            protocol.truncate(bracket);
-        }
-        QString result = protocol;
-
-        for (int i = 1; i < parts.size(); ++i)
-        {
-            if (!parts[i].contains(QStringLiteral(" Hz")))
-            {
-                continue;
-            }
-            // "ALAC 48000 Hz, 24-bit, 2 ch -> 48000 Hz 24-bit" / "... (announced)"
-            QString format = parts[i].section(QStringLiteral(" -> "), 0, 0);
-            const qsizetype announced = format.indexOf(QStringLiteral(" ("));
-
-            if (announced > 0)
-            {
-                format.truncate(announced);
-            }
-            const QStringList fields = format.split(QStringLiteral(", "), Qt::SkipEmptyParts);
-
-            if (fields.isEmpty())
-            {
-                break;
-            }
-            // "ALAC 48000 Hz" -> "ALAC 48 kHz"
-            const QStringList codecAndRate = fields.front().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-            QString codec = codecAndRate.value(0);
-            bool ok = false;
-            const int rate = codecAndRate.value(1).toInt(&ok);
-
-            if (ok && rate > 0)
-            {
-                const QString kHz = rate % 1000 == 0 ? QString::number(rate / 1000) : QString::number(rate / 1000., 'f', 1);
-                codec += QStringLiteral(" ") + kHz + QStringLiteral(" kHz");
-            }
-            result += dot + codec;
-
-            // the bit depth tells something for lossless audio only
-            if (fields.size() > 1 && !codecAndRate.value(0).startsWith(QStringLiteral("AAC")))
-            {
-                result += dot + fields[1];
-            }
-            break;
-        }
-        return result;
-    }
 }
 
 MainDlg::MainDlg(QApplication* app,
@@ -962,8 +882,7 @@ void MainDlg::CreateTurntableView()
     // the volume slider: the sender steps to the level ("Volume": -30000..0)
     connect(m_view, &ui::TurntableView::VolumeRequested, this, [this](qreal level)
         {
-            const double volume = std::clamp(static_cast<double>(level), 0., 1.) * 30000. - 30000.;
-            SetVolume(pow(10.0, volume * 0.00005));
+            SetVolume(Volume::LinearFromVolume(Volume::VolumeFromLevel(level)));
         });
 
     m_view->SetStatus(ui::TurntableView::Status::Starting, GetString(StringID::STATUS_STARTING));
@@ -982,7 +901,6 @@ void MainDlg::CreateMiniPlayer()
     m_miniPlayer = new ui::MiniPlayer;
     m_miniPlayer->setWindowTitle(windowTitle());
     m_miniPlayer->SetTexts(GetString(StringID::MINI_OPEN), GetString(StringID::MINI_HIDE));
-    m_miniPlayer->SetSpinEnabled(VariantValue::Key("SpinRecord").TryGet<bool>(m_config).value_or(true));
     m_miniPlayer->SetCorner(static_cast<ui::ScreenCorner>(std::clamp(VariantValue::Key("MiniPlayerCorner").TryGet<int>(m_config).value_or(3), 0, 3)), this);
     m_miniPlayer->SetRemoteControlAvailable(false);
 
@@ -1028,6 +946,10 @@ void MainDlg::CreateMiniPlayer()
             PersistSettings();
         });
     UpdateNowPlaying();
+
+    // its native window now: it appears at once later
+    m_miniPlayer->ensurePolished();
+    (void)m_miniPlayer->winId();
 }
 
 bool MainDlg::IsMiniPlayerEnabled() const
@@ -1044,24 +966,15 @@ void MainDlg::UpdateMiniPlayer()
     {
         return;
     }
-    const bool enabled = IsMiniPlayerEnabled() && !m_dialogClosed && !m_shutdownDone;
-    const auto mode = static_cast<MiniPlayerMode>(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0));
-    const bool session = !m_connectedClient.isEmpty();
-    const bool mainHidden = m_isHidden || isMinimized() || !isVisible();
+    MiniPlayerPolicy::State state;
+    state.enabled = IsMiniPlayerEnabled() && !m_dialogClosed && !m_shutdownDone;
+    state.mode = static_cast<MiniPlayerPolicy::Mode>(std::clamp(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0), 0, 2));
+    state.requested = m_miniPlayerManual;
+    state.dismissed = m_miniPlayerDismissed;
+    state.session = !m_connectedClient.isEmpty();
+    state.mainHidden = m_isHidden || isMinimized() || !isVisible();
 
-    bool show = false;
-
-    if (enabled)
-    {
-        if (m_miniPlayerManual)
-        {
-            show = true;
-        }
-        else if (session && !m_miniPlayerDismissed)
-        {
-            show = mode == MiniPlayerMode::Always || (mode == MiniPlayerMode::WhenMinimized && mainHidden);
-        }
-    }
+    const bool show = MiniPlayerPolicy::ShouldShow(state);
     if (m_view)
     {
         m_view->MiniPlayerButton()->setVisible(IsMiniPlayerEnabled());
@@ -1324,8 +1237,7 @@ void MainDlg::UpdateVolumeLevel()
         m_view->SetVolume({});
         return;
     }
-    const double level = volume.value() <= -144000 ? 0. : std::clamp((static_cast<double>(volume.value()) + 30000.) / 30000., 0., 1.);
-    m_view->SetVolume(level);
+    m_view->SetVolume(Volume::LevelFromVolume(volume.value()));
 }
 
 void MainDlg::ConfigureSystemTray()
@@ -2247,7 +2159,7 @@ void MainDlg::UpdateTrayToolTip()
     {
         toolTip += QStringLiteral("\n") + GetString(StringID::STATUS_CONNECTED) + m_connectedClient;
     }
-    const QString connection = ShortConnectionInfo(m_connectionInfo);
+    const QString connection = ConnectionInfo::Short(m_connectionInfo);
 
     if (!connection.isEmpty() && toolTip.length() + 1 + connection.length() <= maxLength)
     {
@@ -2623,10 +2535,8 @@ void MainDlg::OnConnectionInfo(QString info)
     const QString details = info.isEmpty() ? QString{} : info + QStringLiteral(" | ") + GetPlaybackInfo();
 
     // "AirPlay 2" at the top, "ALAC 48 kHz · 24-bit" below the track
-    const QString dot = QStringLiteral(" · ");
-    const QString compact = CompactConnectionInfo(info);
-    m_view->SetProtocol(compact.section(dot, 0, 0));
-    m_view->SetCaption(show ? compact.section(dot, 1) : QString{}, details);
+    m_view->SetProtocol(ConnectionInfo::Protocol(info));
+    m_view->SetCaption(show ? ConnectionInfo::Format(info) : QString{}, details);
 }
 
 // Widget slot: "This process should end"
@@ -2856,6 +2766,10 @@ bool MainDlg::CanHideToTray() const
 // GUI thread, called once by main()
 void MainDlg::Start()
 {
+    // the output devices and the settings window are prepared while nothing else happens: they open at once then
+    ListAudioDevices();
+    QTimer::singleShot(1500, this, [this]() { SettingsWindow(); });
+
     const bool startMinimized = VariantValue::Key("StartMinimized").TryGet<bool>(m_config).value_or(false);
 
     if ((m_startInBackground || startMinimized) && CanHideToTray())
@@ -3237,22 +3151,20 @@ void MainDlg::OnSound()
     ShowSettings(SettingsDlg::Page::Sound);
 }
 
-// the settings window: modeless, one instance; every change is applied right away
-void MainDlg::ShowSettings(SettingsDlg::Page page)
+// the settings window: created once (in advance, when nothing else happens) and kept, so that it opens at once
+SettingsDlg* MainDlg::SettingsWindow()
 {
-    if (m_dialogClosed || m_shutdownDone)
+    if (!m_settingsDlg && !m_dialogClosed && !m_shutdownDone)
     {
-        return;
-    }
-    if (!m_settingsDlg)
-    {
+        QElapsedTimer timer;
+        timer.start();
         m_appliedSettings = CollectSettings();
 
         // (no parent: a window of its own, with a button in the taskbar, also while the main window is in the tray)
         auto* dlg = new SettingsDlg(m_appliedSettings, [this](int id) { return GetString(id); }, m_config, nullptr);
-        dlg->setAttribute(Qt::WA_DeleteOnClose);
         dlg->setWindowIcon(m_iconApp);
 
+        // every change is applied right away
         connect(dlg, &SettingsDlg::Changed, this, [this]()
             {
                 if (!m_settingsDlg || m_dialogClosed)
@@ -3265,17 +3177,116 @@ void MainDlg::ShowSettings(SettingsDlg::Page page)
             });
         connect(dlg, &SettingsDlg::CheckUpdatesRequested, this, &MainDlg::OnCheckForUpdates);
         connect(dlg, &SettingsDlg::OpenLogFolderRequested, this, &MainDlg::OnOpenLogFolder);
-        m_settingsDlg = dlg;
-    }
-    m_settingsDlg->ShowPage(page);
 
-    if (m_settingsDlg->isMinimized())
-    {
-        m_settingsDlg->setWindowState(m_settingsDlg->windowState() & ~Qt::WindowMinimized);
+        // polished, laid out and its native window created now: showing it is quick then
+        dlg->ensurePolished();
+
+        if (dlg->layout())
+        {
+            dlg->layout()->activate();
+        }
+        (void)dlg->winId();
+        m_settingsDlg = dlg;
+        spdlog::debug("settings window created in {} ms", timer.elapsed());
     }
-    m_settingsDlg->show();
-    m_settingsDlg->raise();
-    m_settingsDlg->activateWindow();
+    return m_settingsDlg;
+}
+
+// the settings window on the given page
+void MainDlg::ShowSettings(SettingsDlg::Page page)
+{
+    if (m_dialogClosed || m_shutdownDone)
+    {
+        return;
+    }
+    const bool existed = static_cast<bool>(m_settingsDlg);
+    SettingsDlg* dlg = SettingsWindow();
+
+    if (!dlg)
+    {
+        return;
+    }
+    if (existed && !dlg->isVisible())
+    {
+        // (changed meanwhile: the tray menu, the corner of the mini player, ...)
+        m_appliedSettings = CollectSettings();
+        dlg->Reload(m_appliedSettings);
+    }
+    // (the devices may have changed: listed in the background)
+    ListAudioDevices();
+    dlg->ShowPage(page);
+
+    if (dlg->isMinimized())
+    {
+        dlg->setWindowState(dlg->windowState() & ~Qt::WindowMinimized);
+    }
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+// the choices of the output device: the Windows default, the devices listed last time, the one of the settings
+vector<pair<QString, QString>> MainDlg::DeviceChoices(const QString& configured) const
+{
+    vector<pair<QString, QString>> devices;
+    devices.emplace_back(QStringLiteral("default"), GetString(StringID::LABEL_DEFAULT_DEVICE));
+    devices.insert(devices.end(), m_audioDevices.cbegin(), m_audioDevices.cend());
+
+    if (std::none_of(devices.cbegin(), devices.cend(), [&configured](const auto& device) { return device.first == configured; }))
+    {
+        // the device of the settings isn't there right now (unplugged?): keep it, unless the user picks another one
+        devices.emplace_back(configured, configured);
+    }
+    return devices;
+}
+
+// lists the output devices on a worker (it takes a while): the settings window gets them when they are there
+void MainDlg::ListAudioDevices()
+{
+    if (m_dialogClosed || m_listingDevices.exchange(true))
+    {
+        return;
+    }
+    try
+    {
+        m_asyncTasks.emplace_back([this]()
+            {
+                vector<pair<QString, QString>> devices;
+
+                try
+                {
+                    for (const auto& device : Audio::ListDevices())
+                    {
+                        if (device.first != "default"s)
+                        {
+                            devices.emplace_back(QString::fromStdString(device.first), QString::fromStdString(device.second));
+                        }
+                    }
+                }
+                catch (const exception& e)
+                {
+                    spdlog::error("failed to list the audio devices: {}", e.what());
+                }
+                QMetaObject::invokeMethod(this, [this, devices = std::move(devices)]()
+                    {
+                        m_listingDevices = false;
+                        m_audioDevices = devices;
+
+                        if (m_settingsDlg)
+                        {
+                            const QString configured = QString::fromStdString(VariantValue::Key("AudioDevice").TryGet<string>(m_config).value_or("default"s));
+                            const auto choices = DeviceChoices(configured);
+                            m_appliedSettings.devices = choices;
+                            m_settingsDlg->SetDevices(choices, configured);
+                        }
+                    }, Qt::QueuedConnection);
+            });
+    }
+    catch (const exception& e)
+    {
+        m_listingDevices = false;
+        spdlog::error("failed to list the audio devices: {}", e.what());
+    }
 }
 
 // the current settings, as the settings window shows them
@@ -3304,30 +3315,9 @@ SettingsValues MainDlg::CollectSettings()
     values.miniPlayerCorner = std::clamp(VariantValue::Key("MiniPlayerCorner").TryGet<int>(m_config).value_or(3), 0, 3);
     values.miniPlayerMode = std::clamp(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0), 0, 2);
 
-    // Sound: "default" follows the Windows default device
-    values.devices.emplace_back(QStringLiteral("default"), GetString(StringID::LABEL_DEFAULT_DEVICE));
-
-    try
-    {
-        for (const auto& device : Audio::ListDevices())
-        {
-            if (device.first != "default"s)
-            {
-                values.devices.emplace_back(QString::fromStdString(device.first), QString::fromStdString(device.second));
-            }
-        }
-    }
-    catch (const exception& e)
-    {
-        spdlog::error("failed to list the audio devices: {}", e.what());
-    }
+    // Sound: "default" follows the Windows default device (the devices are listed in the background)
     values.audioDevice = QString::fromStdString(audioDevice);
-
-    if (std::none_of(values.devices.cbegin(), values.devices.cend(), [&values](const auto& device) { return device.first == values.audioDevice; }))
-    {
-        // the device of the settings isn't there right now (unplugged?): keep it, unless the user picks another one
-        values.devices.emplace_back(values.audioDevice, values.audioDevice);
-    }
+    values.devices = DeviceChoices(values.audioDevice);
     values.latencyPreset = AppSettings::GetLatencyPreset(m_config);
     values.startFillMs = latencyValues.startFillMs;
     values.customDeviceBufferMs = latencyValues.deviceBufferMs;
@@ -3415,11 +3405,6 @@ void MainDlg::ApplySettings(const SettingsValues& initial, const SettingsValues&
     {
         VariantValue::Key("SpinRecord").Set(m_config, values.spinRecord);
         m_view->SetSpinEnabled(values.spinRecord);
-
-        if (m_miniPlayer)
-        {
-            m_miniPlayer->SetSpinEnabled(values.spinRecord);
-        }
     }
     if (values.trayTrackInfo != initial.trayTrackInfo)
     {

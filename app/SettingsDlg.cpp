@@ -408,11 +408,12 @@ ui::Card* SettingsDlg::AddGroup(QVBoxLayout* layout, const QString& header)
     return card;
 }
 
-ui::Row* SettingsDlg::AddRow(Page page, ui::Card* card, const QString& title, QWidget* control, const QString& subtitle)
+ui::Row* SettingsDlg::AddRow(Page page, ui::Card* card, const QString& title, QWidget* control, const QString& subtitle, const QString& help)
 {
     auto* row = new ui::Row(title, control, subtitle);
+    row->SetHelp(help);
     card->AddRow(row);
-    m_entries.push_back({ page, title, subtitle, row });
+    m_entries.push_back({ page, title, subtitle, help, row });
     return row;
 }
 
@@ -439,11 +440,13 @@ void SettingsDlg::CreateReceiverPage()
     m_name = new QLineEdit(m_initial.apName);
     m_name->setFixedWidth(FieldWidth);
     m_name->setMaxLength(63);
-    AddRow(Page::Receiver, card, S(StringID::LABEL_AIRPORT_NAME), m_name, S(StringID::SUBTITLE_AIRPLAY_NAME));
+    AddRow(Page::Receiver, card, S(StringID::LABEL_AIRPORT_NAME), m_name, S(StringID::SUBTITLE_AIRPLAY_NAME),
+        S(StringID::HELP_AIRPLAY_NAME));
     connect(m_name, &QLineEdit::editingFinished, this, [this]() { NotifyChanged(); });
 
     m_requirePassword = toggle(m_initial.hasPassword);
-    AddRow(Page::Receiver, card, S(StringID::LABEL_REQUIRE_PASSWORD), m_requirePassword, S(StringID::SUBTITLE_REQUIRE_PASSWORD));
+    AddRow(Page::Receiver, card, S(StringID::LABEL_REQUIRE_PASSWORD), m_requirePassword, S(StringID::SUBTITLE_REQUIRE_PASSWORD),
+        S(StringID::HELP_REQUIRE_PASSWORD));
     connect(m_requirePassword, &QAbstractButton::toggled, this, [this](bool checked)
         {
             if (checked && m_password && m_password->text().isEmpty())
@@ -463,14 +466,16 @@ void SettingsDlg::CreateReceiverPage()
                 m_password->setEchoMode(m_password->echoMode() == QLineEdit::Password ? QLineEdit::Normal : QLineEdit::Password);
             });
     }
-    m_passwordRow = AddRow(Page::Receiver, card, S(StringID::LABEL_AIRPORT_PASSWORD), m_password, S(StringID::SUBTITLE_PASSWORD));
+    m_passwordRow = AddRow(Page::Receiver, card, S(StringID::LABEL_AIRPORT_PASSWORD), m_password, S(StringID::SUBTITLE_PASSWORD),
+        S(StringID::HELP_PASSWORD));
     connect(m_password, &QLineEdit::textChanged, this, [this]() { UpdateDynamicParts(); });
     connect(m_password, &QLineEdit::editingFinished, this, [this]() { NotifyChanged(); });
 
     m_airPlay2 = toggle(m_initial.airPlay2);
     // AirPlay 2 requires FFmpeg for audio decoding
     m_airPlay2->setEnabled(m_initial.airPlay2Supported);
-    m_airPlay2Row = AddRow(Page::Receiver, card, QStringLiteral("AirPlay 2"), m_airPlay2, S(StringID::SUBTITLE_AIRPLAY2));
+    m_airPlay2Row = AddRow(Page::Receiver, card, QStringLiteral("AirPlay 2"), m_airPlay2, S(StringID::SUBTITLE_AIRPLAY2),
+        S(StringID::HELP_AIRPLAY2));
 
     // network
     card = AddGroup(layout, S(StringID::GROUP_NETWORK));
@@ -480,7 +485,8 @@ void SettingsDlg::CreateReceiverPage()
     m_dnsSd->addItem(S(StringID::LABEL_BONJOUR_IF_AVAILABLE), QStringLiteral("bonjour"));
     m_dnsSd->setCurrentIndex(m_initial.forceNativeDnsSD ? 0 : 1);
     m_dnsSd->setFixedWidth(FieldWidth);
-    AddRow(Page::Receiver, card, S(StringID::LABEL_DNS_SD), m_dnsSd, S(StringID::SUBTITLE_DNS_SD));
+    AddRow(Page::Receiver, card, S(StringID::LABEL_DNS_SD), m_dnsSd, S(StringID::SUBTITLE_DNS_SD),
+        S(StringID::HELP_DNS_SD));
     connect(m_dnsSd, qOverload<int>(&QComboBox::activated), this, [this]() { NotifyChanged(); });
 
     layout->addStretch(1);
@@ -503,12 +509,14 @@ void SettingsDlg::CreateSoundPage()
     }
     m_device->setCurrentIndex((std::max)(0, m_device->findData(m_initial.audioDevice)));
     m_device->setFixedWidth(300);
-    AddRow(Page::Sound, card, S(StringID::LABEL_SOUND_DEVICE), m_device, S(StringID::SUBTITLE_SOUND_DEVICE));
+    AddRow(Page::Sound, card, S(StringID::LABEL_SOUND_DEVICE), m_device, S(StringID::SUBTITLE_SOUND_DEVICE),
+        S(StringID::HELP_SOUND_DEVICE));
     connect(m_device, qOverload<int>(&QComboBox::activated), this, [this]() { NotifyChanged(); });
 
     m_exclusive = new ui::ToggleSwitch;
     m_exclusive->setChecked(m_initial.exclusive);
-    AddRow(Page::Sound, card, S(StringID::LABEL_EXCLUSIVE_MODE), m_exclusive, OneLine(S(StringID::TOOLTIP_EXCLUSIVE_MODE)));
+    AddRow(Page::Sound, card, S(StringID::LABEL_EXCLUSIVE_MODE), m_exclusive, S(StringID::SUBTITLE_EXCLUSIVE),
+        S(StringID::HELP_EXCLUSIVE));
     connect(m_exclusive, &QAbstractButton::toggled, this, [this]() { NotifyChanged(); });
 
     // latency: the presets, the start buffer by hand with "Custom"
@@ -521,7 +529,7 @@ void SettingsDlg::CreateSoundPage()
     m_latency->AddItem(S(StringID::LATENCY_CUSTOM), static_cast<int>(LatencyPreset::Custom));
     m_latency->SetCurrentIndex((std::max)(0, m_latency->FindData(static_cast<int>(m_initial.latencyPreset))));
     m_latency->SetGroupName(S(StringID::LABEL_LATENCY));
-    m_latencyRow = AddRow(Page::Sound, card, S(StringID::LABEL_LATENCY_MODE), m_latency);
+    m_latencyRow = AddRow(Page::Sound, card, S(StringID::LABEL_LATENCY_MODE), m_latency, {}, S(StringID::HELP_LATENCY));
     connect(m_latency, &ui::ChoiceGroup::Activated, this, [this]()
         {
             UpdateDynamicParts();
@@ -551,7 +559,8 @@ void SettingsDlg::CreateSoundPage()
     m_bufferValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     bufferLayout->addWidget(m_bufferValue);
 
-    m_bufferRow = AddRow(Page::Sound, card, S(StringID::LABEL_DATA_BUFFER), bufferBox, S(StringID::SUBTITLE_START_BUFFER));
+    m_bufferRow = AddRow(Page::Sound, card, S(StringID::LABEL_DATA_BUFFER), bufferBox, S(StringID::SUBTITLE_START_BUFFER),
+        S(StringID::HELP_START_BUFFER));
     bufferBox->setAccessibleName({});
     layout->addWidget(ui::SectionFooter(OneLine(S(StringID::TOOLTIP_LATENCY))));
 
@@ -562,6 +571,11 @@ void SettingsDlg::CreateSoundPage()
     connect(m_buffer, &QSlider::valueChanged, this, [this, bufferDelay]()
         {
             UpdateDynamicParts();
+
+            if (m_loading)
+            {
+                return;
+            }
 
             if (!m_buffer->isSliderDown())
             {
@@ -579,9 +593,10 @@ void SettingsDlg::CreateSoundPage()
     ui::Card* processing = m_sound->CreateProcessingCard(nullptr);
     layout->addWidget(processing);
 
-    for (const int id : { StringID::LABEL_NORMALIZE_VOLUME, StringID::LABEL_CROSSFEED })
+    for (const auto& [id, help] : { std::pair{ StringID::LABEL_NORMALIZE_VOLUME, StringID::HELP_NORMALIZE },
+        std::pair{ StringID::LABEL_CROSSFEED, StringID::HELP_CROSSFEED } })
     {
-        m_entries.push_back({ Page::Sound, S(id), {}, processing });
+        m_entries.push_back({ Page::Sound, S(id), {}, S(help), processing });
     }
     m_equalizerRow = new ui::NavigationRow(S(StringID::LABEL_EQUALIZER), m_sound->Summary());
     m_equalizerRow->SetSubtitle(S(StringID::SUBTITLE_EQUALIZER_NAV));
@@ -608,9 +623,10 @@ void SettingsDlg::CreateEqualizerPage()
     QWidget* equalizer = m_sound->CreateEqualizer(nullptr);
     layout->addWidget(equalizer);
 
-    for (const int id : { StringID::LABEL_EQUALIZER, StringID::LABEL_EQ_PRESET, StringID::LABEL_PREAMP })
+    for (const auto& [id, help] : { std::pair{ StringID::LABEL_EQUALIZER, StringID::HELP_EQUALIZER },
+        std::pair{ StringID::LABEL_EQ_PRESET, StringID::HELP_EQ_PRESET }, std::pair{ StringID::LABEL_PREAMP, StringID::HELP_PREAMP } })
     {
-        m_entries.push_back({ Page::Equalizer, S(id), {}, equalizer });
+        m_entries.push_back({ Page::Equalizer, S(id), {}, S(help), equalizer });
     }
     layout->addStretch(1);
 }
@@ -635,19 +651,23 @@ void SettingsDlg::CreateControlPage()
     ui::Card* card = AddGroup(layout, S(StringID::GROUP_PLAYBACK));
 
     m_mediaControl = toggle(!m_initial.noMediaControl);
-    AddRow(Page::Control, card, S(StringID::LABEL_MEDIA_CONTROLS), m_mediaControl, S(StringID::SUBTITLE_MEDIA_CONTROLS));
+    AddRow(Page::Control, card, S(StringID::LABEL_MEDIA_CONTROLS), m_mediaControl, S(StringID::SUBTITLE_MEDIA_CONTROLS),
+        S(StringID::HELP_MEDIA_CONTROLS));
 
     m_sysMediaControl = toggle(m_initial.sysMediaControl);
-    AddRow(Page::Control, card, S(StringID::LABEL_SMTC), m_sysMediaControl, S(StringID::SUBTITLE_SMTC));
+    AddRow(Page::Control, card, S(StringID::LABEL_SMTC), m_sysMediaControl, S(StringID::SUBTITLE_SMTC),
+        S(StringID::HELP_SMTC));
 
     card = AddGroup(layout, S(StringID::GROUP_TRAY));
 
     m_trayIcon = toggle(m_initial.trayAvailable && m_initial.trayIcon);
     m_trayIcon->setEnabled(m_initial.trayAvailable);
-    AddRow(Page::Control, card, S(StringID::LABEL_TRAY_ICON), m_trayIcon, S(StringID::SUBTITLE_TRAY_ICON));
+    AddRow(Page::Control, card, S(StringID::LABEL_TRAY_ICON), m_trayIcon, S(StringID::SUBTITLE_TRAY_ICON),
+        S(StringID::HELP_TRAY_ICON));
 
     m_trayTrackInfo = toggle(m_initial.trayTrackInfo);
-    AddRow(Page::Control, card, PlainMenuText(S(StringID::MENU_SHOW_TRACK_INFO_IN_TRAY)), m_trayTrackInfo, S(StringID::SUBTITLE_TRAY_TRACK_INFO));
+    AddRow(Page::Control, card, PlainMenuText(S(StringID::MENU_SHOW_TRACK_INFO_IN_TRAY)), m_trayTrackInfo, S(StringID::SUBTITLE_TRAY_TRACK_INFO),
+        S(StringID::HELP_TRAY_TRACK_INFO));
 
     layout->addStretch(1);
 }
@@ -678,26 +698,32 @@ void SettingsDlg::CreateWindowPage()
     m_theme->AddItem(S(StringID::THEME_DARK), static_cast<int>(ui::SchemePreference::Dark));
     m_theme->SetCurrentIndex((std::max)(0, m_theme->FindData(m_initial.theme)));
     m_theme->SetGroupName(S(StringID::LABEL_THEME));
-    AddRow(Page::Window, card, S(StringID::LABEL_THEME), m_theme, S(StringID::SUBTITLE_THEME));
+    AddRow(Page::Window, card, S(StringID::LABEL_THEME), m_theme, S(StringID::SUBTITLE_THEME),
+        S(StringID::HELP_THEME));
     connect(m_theme, &ui::ChoiceGroup::Activated, this, [this]() { NotifyChanged(); });
 
     m_keepSticky = toggle(m_initial.keepSticky);
-    AddRow(Page::Window, card, S(StringID::LABEL_KEEP_STICKY), m_keepSticky, S(StringID::SUBTITLE_KEEP_STICKY));
+    AddRow(Page::Window, card, S(StringID::LABEL_KEEP_STICKY), m_keepSticky, S(StringID::SUBTITLE_KEEP_STICKY),
+        S(StringID::HELP_KEEP_STICKY));
 
     m_spinRecord = toggle(m_initial.spinRecord);
-    AddRow(Page::Window, card, S(StringID::LABEL_SPIN_RECORD), m_spinRecord, S(StringID::SUBTITLE_SPIN_RECORD));
+    AddRow(Page::Window, card, S(StringID::LABEL_SPIN_RECORD), m_spinRecord, S(StringID::SUBTITLE_SPIN_RECORD),
+        S(StringID::HELP_SPIN_RECORD));
 
     m_trackInfo = toggle(m_initial.showTrackInfo);
-    AddRow(Page::Window, card, S(StringID::LABEL_SHOW_TRACK_INFO), m_trackInfo, S(StringID::SUBTITLE_SHOW_TRACK_INFO));
+    AddRow(Page::Window, card, S(StringID::LABEL_SHOW_TRACK_INFO), m_trackInfo, S(StringID::SUBTITLE_SHOW_TRACK_INFO),
+        S(StringID::HELP_TRACK_INFO));
 
     m_connectionInfo = toggle(m_initial.showConnectionInfo);
-    AddRow(Page::Window, card, S(StringID::LABEL_CONNECTION_DETAILS), m_connectionInfo, S(StringID::SUBTITLE_CONNECTION_DETAILS));
+    AddRow(Page::Window, card, S(StringID::LABEL_CONNECTION_DETAILS), m_connectionInfo, S(StringID::SUBTITLE_CONNECTION_DETAILS),
+        S(StringID::HELP_CONNECTION_DETAILS));
 
     // the mini player
     card = AddGroup(layout, S(StringID::LABEL_MINI_PLAYER));
 
     m_miniPlayer = toggle(m_initial.miniPlayer);
-    AddRow(Page::Window, card, S(StringID::LABEL_MINI_PLAYER), m_miniPlayer, S(StringID::SUBTITLE_MINI_PLAYER));
+    AddRow(Page::Window, card, S(StringID::LABEL_MINI_PLAYER), m_miniPlayer, S(StringID::SUBTITLE_MINI_PLAYER),
+        S(StringID::HELP_MINI_PLAYER));
 
     auto* corner = new CornerPicker;
     corner->AddItem(S(StringID::CORNER_TOP_LEFT), 0);
@@ -707,7 +733,8 @@ void SettingsDlg::CreateWindowPage()
     corner->SetCurrentIndex(std::clamp(m_initial.miniPlayerCorner, 0, 3));
     corner->SetGroupName(S(StringID::LABEL_MINI_CORNER));
     m_miniCorner = corner;
-    m_miniCornerRow = AddRow(Page::Window, card, S(StringID::LABEL_MINI_CORNER), corner, S(StringID::SUBTITLE_MINI_CORNER));
+    m_miniCornerRow = AddRow(Page::Window, card, S(StringID::LABEL_MINI_CORNER), corner, S(StringID::SUBTITLE_MINI_CORNER),
+        S(StringID::HELP_MINI_CORNER));
     connect(corner, &ui::ChoiceGroup::Activated, this, [this]() { NotifyChanged(); });
 
     m_miniMode = new ui::ComboBox;
@@ -716,7 +743,8 @@ void SettingsDlg::CreateWindowPage()
     m_miniMode->addItem(S(StringID::MINI_WHEN_MANUALLY), static_cast<int>(MiniPlayerMode::Manually));
     m_miniMode->setCurrentIndex((std::max)(0, m_miniMode->findData(m_initial.miniPlayerMode)));
     m_miniMode->setFixedWidth(300);
-    m_miniModeRow = AddRow(Page::Window, card, S(StringID::LABEL_MINI_WHEN), m_miniMode, S(StringID::SUBTITLE_MINI_WHEN));
+    m_miniModeRow = AddRow(Page::Window, card, S(StringID::LABEL_MINI_WHEN), m_miniMode, S(StringID::SUBTITLE_MINI_WHEN),
+        S(StringID::HELP_MINI_WHEN));
     connect(m_miniMode, qOverload<int>(&QComboBox::activated), this, [this]() { NotifyChanged(); });
 
     layout->addStretch(1);
@@ -742,15 +770,18 @@ void SettingsDlg::CreateSystemPage()
     ui::Card* card = AddGroup(layout, S(StringID::GROUP_STARTUP));
 
     m_autostart = toggle(m_initial.autostart);
-    AddRow(Page::System, card, S(StringID::OPTION_AUTOSTART), m_autostart, S(StringID::SUBTITLE_AUTOSTART));
+    AddRow(Page::System, card, S(StringID::OPTION_AUTOSTART), m_autostart, S(StringID::SUBTITLE_AUTOSTART),
+        S(StringID::HELP_AUTOSTART));
 
     m_startMinimized = toggle(m_initial.startMinimized);
-    AddRow(Page::System, card, S(StringID::OPTION_MINIMIZED), m_startMinimized, S(StringID::SUBTITLE_START_MINIMIZED));
+    AddRow(Page::System, card, S(StringID::OPTION_MINIMIZED), m_startMinimized, S(StringID::SUBTITLE_START_MINIMIZED),
+        S(StringID::HELP_START_MINIMIZED));
 
     card = AddGroup(layout, S(StringID::GROUP_UPDATES_LANGUAGE));
 
     m_checkForUpdates = toggle(m_initial.checkForUpdates);
-    AddRow(Page::System, card, S(StringID::LABEL_CHECK_UPDATES), m_checkForUpdates, S(StringID::SUBTITLE_CHECK_UPDATES));
+    AddRow(Page::System, card, S(StringID::LABEL_CHECK_UPDATES), m_checkForUpdates, S(StringID::SUBTITLE_CHECK_UPDATES),
+        S(StringID::HELP_CHECK_UPDATES));
 
     m_language = new ui::ComboBox;
 
@@ -760,17 +791,20 @@ void SettingsDlg::CreateSystemPage()
     }
     m_language->setCurrentIndex(m_initial.languageIndex);
     m_language->setFixedWidth(FieldWidth);
-    AddRow(Page::System, card, S(StringID::LABEL_LANGUAGE), m_language, S(StringID::SUBTITLE_LANGUAGE));
+    AddRow(Page::System, card, S(StringID::LABEL_LANGUAGE), m_language, S(StringID::SUBTITLE_LANGUAGE),
+        S(StringID::HELP_LANGUAGE));
     connect(m_language, qOverload<int>(&QComboBox::activated), this, [this]() { NotifyChanged(); });
 
     card = AddGroup(layout, S(StringID::GROUP_DIAGNOSTICS));
 
     m_logToFile = toggle(m_initial.logToFile);
-    AddRow(Page::System, card, S(StringID::LABEL_LOG_TO_FILE), m_logToFile, S(StringID::SUBTITLE_LOG_TO_FILE));
+    AddRow(Page::System, card, S(StringID::LABEL_LOG_TO_FILE), m_logToFile, S(StringID::SUBTITLE_LOG_TO_FILE),
+        S(StringID::HELP_LOG_TO_FILE));
 
     auto* openFolder = new QPushButton(S(StringID::BUTTON_OPEN_FOLDER));
     openFolder->setAutoDefault(false);
-    AddRow(Page::System, card, S(StringID::LABEL_LOG_FOLDER), openFolder, S(StringID::SUBTITLE_LOG_FOLDER));
+    AddRow(Page::System, card, S(StringID::LABEL_LOG_FOLDER), openFolder, S(StringID::SUBTITLE_LOG_FOLDER),
+        S(StringID::HELP_LOG_FOLDER));
     connect(openFolder, &QPushButton::clicked, this, &SettingsDlg::OpenLogFolderRequested);
 
     layout->addStretch(1);
@@ -869,7 +903,7 @@ void SettingsDlg::CreateAboutPage()
     }
     layout->addStretch(1);
 
-    m_entries.push_back({ Page::About, PlainMenuText(S(StringID::MENU_CHECK_UPDATES)), {}, content });
+    m_entries.push_back({ Page::About, PlainMenuText(S(StringID::MENU_CHECK_UPDATES)), {}, {}, content });
 }
 
 void SettingsDlg::CreateSearchPage()
@@ -915,7 +949,8 @@ void SettingsDlg::UpdateSearch()
         {
             continue;
         }
-        const bool matches = entry.title.contains(text, Qt::CaseInsensitive) || entry.subtitle.contains(text, Qt::CaseInsensitive);
+        const bool matches = entry.title.contains(text, Qt::CaseInsensitive) || entry.subtitle.contains(text, Qt::CaseInsensitive) ||
+            entry.help.contains(text, Qt::CaseInsensitive);
 
         // (a row which is hidden now, e.g. the password while none is required, isn't offered)
         if (!matches || (!entry.row->isVisibleTo(entry.row->window()) && entry.row->parentWidget() && entry.row->parentWidget()->isVisibleTo(entry.row->window())))
@@ -1007,6 +1042,83 @@ void SettingsDlg::SetMiniPlayerCorner(int corner)
     {
         m_miniCorner->SetCurrentIndex(std::clamp(corner, 0, 3));
     }
+}
+
+void SettingsDlg::Reload(const SettingsValues& values)
+{
+    const bool loading = std::exchange(m_loading, true);
+    m_initial = values;
+
+    m_name->setText(values.apName);
+    m_password->setText(values.password);
+    m_password->setEchoMode(QLineEdit::Password);
+    m_requirePassword->setChecked(values.hasPassword);
+    m_airPlay2->setChecked(values.airPlay2);
+    m_airPlay2->setEnabled(values.airPlay2Supported);
+    m_dnsSd->setCurrentIndex(values.forceNativeDnsSD ? 0 : 1);
+
+    m_device->clear();
+    SetDevices(values.devices, values.audioDevice);
+    m_exclusive->setChecked(values.exclusive);
+    m_latency->SetCurrentIndex((std::max)(0, m_latency->FindData(static_cast<int>(values.latencyPreset))));
+    m_buffer->setValue(std::clamp(values.startFillMs, MIN_FILL_MS, MAX_FILL_MS));
+
+    m_mediaControl->setChecked(!values.noMediaControl);
+    m_sysMediaControl->setChecked(values.sysMediaControl);
+    m_trayIcon->setChecked(values.trayAvailable && values.trayIcon);
+    m_trayIcon->setEnabled(values.trayAvailable);
+    m_trayTrackInfo->setChecked(values.trayTrackInfo);
+
+    m_theme->SetCurrentIndex((std::max)(0, m_theme->FindData(values.theme)));
+    m_keepSticky->setChecked(values.keepSticky);
+    m_spinRecord->setChecked(values.spinRecord);
+    m_trackInfo->setChecked(values.showTrackInfo);
+    m_connectionInfo->setChecked(values.showConnectionInfo);
+    m_miniPlayer->setChecked(values.miniPlayer);
+    m_miniCorner->SetCurrentIndex(std::clamp(values.miniPlayerCorner, 0, 3));
+    m_miniMode->setCurrentIndex((std::max)(0, m_miniMode->findData(values.miniPlayerMode)));
+
+    m_autostart->setChecked(values.autostart);
+    m_startMinimized->setChecked(values.startMinimized);
+    m_checkForUpdates->setChecked(values.checkForUpdates);
+    m_language->clear();
+
+    for (const auto& [name, code] : values.languages)
+    {
+        m_language->addItem(name, code);
+    }
+    m_language->setCurrentIndex(values.languageIndex);
+    m_logToFile->setChecked(values.logToFile);
+
+    if (m_sound)
+    {
+        m_sound->Reload();
+    }
+    UpdateDynamicParts();
+    m_loading = loading;
+}
+
+void SettingsDlg::SetDevices(const std::vector<std::pair<QString, QString>>& devices, const QString& current)
+{
+    const bool loading = std::exchange(m_loading, true);
+
+    // (a device picked meanwhile stays picked)
+    const QString selected = m_device->count() > 0 ? m_device->currentData().toString() : current;
+    m_initial.devices = devices;
+    m_device->clear();
+
+    for (const auto& [id, name] : devices)
+    {
+        m_device->addItem(name, id);
+    }
+    int index = m_device->findData(selected);
+
+    if (index < 0)
+    {
+        index = (std::max)(0, m_device->findData(current));
+    }
+    m_device->setCurrentIndex(index);
+    m_loading = loading;
 }
 
 SettingsValues SettingsDlg::Values() const

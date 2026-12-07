@@ -93,8 +93,11 @@ private:
     void ShowMiniPlayerInstead();
     bool IsMiniPlayerEnabled() const;
 
-    // the settings window (modeless, one instance), on the given page
+    // the settings window (modeless, one instance, kept), on the given page
+    SettingsDlg* SettingsWindow();
     void ShowSettings(SettingsDlg::Page page);
+    std::vector<std::pair<QString, QString>> DeviceChoices(const QString& configured) const;
+    void ListAudioDevices();
     SettingsValues CollectSettings();
     void ApplySettings(const SettingsValues& initial, const SettingsValues& values);
     
@@ -285,6 +288,8 @@ private:
     // the settings window (modeless) and the settings it has applied so far
     QPointer<SettingsDlg>               m_settingsDlg;
     SettingsValues                      m_appliedSettings;
+    std::vector<std::pair<QString, QString>> m_audioDevices;   // the output devices listed last (without "default")
+    std::atomic_bool                    m_listingDevices{ false };
 
     // the mini player
     QPointer<ui::MiniPlayer>            m_miniPlayer;

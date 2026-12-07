@@ -23,6 +23,7 @@
 #include "UiPreview.h"
 #include "ui/AppIcon.h"
 #include "ui/Controls.h"
+#include "ui/Grouped.h"
 #include "ui/Theme.h"
 
 #include <spdlog/sinks/msvc_sink.h>
@@ -216,6 +217,7 @@ int main(int argc, char** argv)
             const auto languageManager = GetLanguageManager(config);
             ui::ToggleSwitch::SetStateTexts(QString::fromUtf8(languageManager->GetString(StringID::SWITCH_ON).c_str()),
                 QString::fromUtf8(languageManager->GetString(StringID::SWITCH_OFF).c_str()));
+            ui::HelpButton::SetAccessibleTemplate(QString::fromUtf8(languageManager->GetString(StringID::HELP_MORE).c_str()));
         }
 
         // Persist right away (if anything has changed): on the very first run InitializeConfig() has

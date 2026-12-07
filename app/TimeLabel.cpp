@@ -24,6 +24,8 @@ TimeLabel::TimeLabel(const SharedPtr<IValueCollection>& config, const QString& l
 
 QString TimeLabel::FormatTimeInfo(int t, const string prefix /*= {}*/)
 {
+    // (a position before the start, e.g. while a sender seeks: no "-1:-5")
+    t = t < 0 ? 0 : t;
     stringstream ss;
 
     if (!prefix.empty())

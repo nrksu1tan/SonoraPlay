@@ -108,7 +108,9 @@ ui::Card* SoundSettings::CreateProcessingCard(QWidget* parent)
     auto* card = new ui::Card(parent);
 
     m_checkNormalize = new ui::ToggleSwitch;
-    card->AddRow(new ui::Row(GetString(StringID::LABEL_NORMALIZE_VOLUME), m_checkNormalize, GetString(StringID::TOOLTIP_NORMALIZE_VOLUME)));
+    auto* normalizeRow = new ui::Row(GetString(StringID::LABEL_NORMALIZE_VOLUME), m_checkNormalize, GetString(StringID::TOOLTIP_NORMALIZE_VOLUME));
+    normalizeRow->SetHelp(GetString(StringID::HELP_NORMALIZE));
+    card->AddRow(normalizeRow);
 
     // crossfeed: off or one of the levels
     m_crossfeed = new ui::SegmentedControl;
@@ -117,8 +119,10 @@ ui::Card* SoundSettings::CreateProcessingCard(QWidget* parent)
     m_crossfeed->AddItem(GetString(StringID::CROSSFEED_MEDIUM), 1);
     m_crossfeed->AddItem(GetString(StringID::CROSSFEED_STRONG), 2);
     m_crossfeed->SetGroupName(GetString(StringID::LABEL_CROSSFEED));
-    card->AddRow(new ui::Row(GetString(StringID::LABEL_CROSSFEED), m_crossfeed,
-        GetString(StringID::TOOLTIP_CROSSFEED).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+    auto* crossfeedRow = new ui::Row(GetString(StringID::LABEL_CROSSFEED), m_crossfeed,
+        GetString(StringID::TOOLTIP_CROSSFEED).replace(QLatin1Char('\n'), QLatin1Char(' ')));
+    crossfeedRow->SetHelp(GetString(StringID::HELP_CROSSFEED));
+    card->AddRow(crossfeedRow);
 
     connect(m_checkNormalize, &QAbstractButton::toggled, this, [this](bool)
         {
@@ -144,7 +148,9 @@ QWidget* SoundSettings::CreateEqualizer(QWidget* parent)
 
     // on/off
     m_checkEqualizer = new ui::ToggleSwitch;
-    card->AddRow(new ui::Row(GetString(StringID::LABEL_EQUALIZER), m_checkEqualizer, GetString(StringID::SUBTITLE_EQUALIZER)));
+    auto* equalizerRow = new ui::Row(GetString(StringID::LABEL_EQUALIZER), m_checkEqualizer, GetString(StringID::SUBTITLE_EQUALIZER));
+    equalizerRow->SetHelp(GetString(StringID::HELP_EQUALIZER));
+    card->AddRow(equalizerRow);
 
     // the preset and "Reset"
     {
@@ -155,6 +161,7 @@ QWidget* SoundSettings::CreateEqualizer(QWidget* parent)
 
         auto* label = new QLabel(GetString(StringID::LABEL_EQ_PRESET));
         layout->addWidget(label);
+        layout->addWidget(new ui::HelpButton(label->text(), GetString(StringID::HELP_EQ_PRESET)));
 
         m_presets = new ui::ComboBox;
         const auto& presets = AppSettings::GetEqPresets();
@@ -251,6 +258,7 @@ QWidget* SoundSettings::CreateEqualizer(QWidget* parent)
         layout->addWidget(m_labelPreamp);
 
         auto* row = new ui::Row(GetString(StringID::LABEL_PREAMP), box, GetString(StringID::SUBTITLE_PREAMP));
+        row->SetHelp(GetString(StringID::HELP_PREAMP));
         m_sliderPreamp->setAccessibleName(GetString(StringID::LABEL_PREAMP));
         m_preampRow = row;
         card->AddRow(row);
@@ -460,6 +468,13 @@ void SoundSettings::ScheduleApply()
     {
         m_applyTimer->start();
     }
+}
+
+void SoundSettings::Reload()
+{
+    Flush();
+    LoadToWidgets(AppSettings::LoadSoundSettings(m_config));
+    emit Changed();
 }
 
 void SoundSettings::Flush()

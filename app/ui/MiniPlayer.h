@@ -12,7 +12,7 @@ class QMenu;
 class QPropertyAnimation;
 
 //
-// The mini player: a small window in a corner of the screen, above all other windows. The turning record,
+// The mini player: a small window in a corner of the screen, above all other windows. The album art (if any),
 // the track, previous / play-pause / next and a button back to the main window, the progress as a line.
 // It can be dragged: let go, it snaps into the nearest corner. GUI thread only.
 //
@@ -26,7 +26,7 @@ namespace ui
         BottomRight
     };
 
-    class MiniDisc;
+    class MiniCover;
 
     class MiniPlayer
         : public QWidget
@@ -45,11 +45,15 @@ namespace ui
 
         void SetTrack(const QString& title, const QString& subtitle);
         void SetArtwork(const QImage& art);
+        bool HasArtwork() const noexcept;
         void SetProgress(std::optional<qreal> progress);
         void SetPlaying(bool playing);
         void SetSession(bool active);
-        void SetSpinEnabled(bool enabled);
         void SetRemoteControlAvailable(bool available);
+
+        // where it goes in a work area (the shadow around it is outside), the corner nearest to a point
+        static QPoint CornerPosition(const QRect& workArea, ScreenCorner corner);
+        static ScreenCorner NearestCorner(const QRect& workArea, const QPoint& center);
 
         // the texts of the context menu and the tooltip of the button to the main window
         void SetTexts(const QString& open, const QString& hide);
@@ -73,21 +77,17 @@ namespace ui
         void mouseReleaseEvent(QMouseEvent* event) override;
         void mouseDoubleClickEvent(QMouseEvent* event) override;
         void contextMenuEvent(QContextMenuEvent* event) override;
-        void showEvent(QShowEvent* event) override;
-        void hideEvent(QHideEvent* event) override;
 
     private:
         QPoint CornerPosition(ScreenCorner corner) const;
         QRect WorkArea() const;
         void ApplyColors();
-        void UpdateTurning();
 
         ScreenCorner            m_corner{ ScreenCorner::BottomRight };
         QPointer<QWidget>       m_anchor;
         std::optional<qreal>    m_progress;
         bool                    m_session{ false };
         bool                    m_playing{ false };
-        bool                    m_spinEnabled{ true };
         QString                 m_openText;
         QString                 m_hideText;
 
@@ -97,7 +97,7 @@ namespace ui
         QPoint                  m_pressGlobal;
         QPropertyAnimation*     m_moveAnimation;
 
-        MiniDisc*               m_disc;
+        MiniCover*              m_cover;
         ElidedLabel*            m_title;
         ElidedLabel*            m_subtitle;
         GlyphButton*            m_previousTrack;

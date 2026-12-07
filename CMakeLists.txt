@@ -106,8 +106,9 @@ set(UI_SOURCES  app/ui/Theme.cpp
                 app/ui/TurntableView.cpp
                 app/ui/MiniPlayer.cpp)
 
-set(APP_SOURCES app/main.cpp
-                app/MainDlg.cpp
+# everything of the app but main(): a library, which the app and the UI tests link
+set(APP_SOURCES app/MainDlg.cpp
+                app/ConnectionInfo.cpp
                 app/DacpService.cpp
                 app/TimeLabel.cpp
                 app/AppSettings.cpp
@@ -119,10 +120,33 @@ set(APP_SOURCES app/main.cpp
                 ${UI_SOURCES}
                 ${LOCALIZATION_SOURCES})
 
+add_library(SonoraApp STATIC ${APP_SOURCES})
+
+if (MSVC)
+    # C++/WinRT must use standard coroutines (C++20) to match the coroutine ABI of the Qt libraries
+    set_property(TARGET SonoraApp PROPERTY CXX_STANDARD 20)
+    # dismiss several warnings
+    target_compile_definitions(SonoraApp PUBLIC _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS=1)
+    target_compile_options(SonoraApp PRIVATE -wd4996)
+endif()
+# the app's own headers ("ui/Theme.h", ...)
+target_include_directories(SonoraApp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/app")
+# the app's version (About page, update check, .rc version info)
+target_compile_definitions(SonoraApp PUBLIC SONORA_VERSION="${PROJECT_VERSION}"
+    SONORA_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} SONORA_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    SONORA_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+target_link_libraries(SonoraApp PUBLIC SonoraLib)
+target_link_libraries(SonoraApp PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(SonoraApp PUBLIC spdlog::spdlog spdlog::spdlog_header_only)
+target_link_libraries(SonoraApp PUBLIC Sockpp::sockpp-static)
+target_link_libraries(SonoraApp PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
+target_link_libraries(SonoraApp PUBLIC unofficial::wintoast::wintoast)
+target_link_libraries(SonoraApp PUBLIC windowsapp winhttp dwmapi)
+
 # the Windows resource file (icon, version info); the look is drawn in code (app/ui)
 set(APP_RESOURCE app/SonoraPlay.rc)
 
-add_executable(SonoraPlay ${APP_SOURCES} ${APP_RESOURCE})
+add_executable(SonoraPlay app/main.cpp ${APP_RESOURCE})
 
 if (MSVC)
     message(STATUS "Build-Type: ${CMAKE_BUILD_TYPE} in folder: ${CMAKE_CURRENT_SOURCE_DIR}")
@@ -134,26 +158,10 @@ if (MSVC)
     else()
         message(STATUS "We'll create a Console-App")
     endif()
-    # C++/WinRT must use standard coroutines (C++20) to match the coroutine ABI of the Qt libraries
     set_property(TARGET SonoraPlay PROPERTY CXX_STANDARD 20)
-    # dismiss several warnings
-    target_compile_definitions(SonoraPlay PUBLIC _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS=1)
     target_compile_options(SonoraPlay PRIVATE -wd4996)
 endif()
-
-target_link_libraries(SonoraPlay PRIVATE SonoraLib)
-# the app's own headers ("ui/Theme.h", ...)
-target_include_directories(SonoraPlay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
-# the app's version (About dialog, update check, .rc version info)
-target_compile_definitions(SonoraPlay PRIVATE SONORA_VERSION="${PROJECT_VERSION}"
-    SONORA_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} SONORA_VERSION_MINOR=${PROJECT_VERSION_MINOR}
-    SONORA_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-target_link_libraries(SonoraPlay PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-target_link_libraries(SonoraPlay PRIVATE spdlog::spdlog spdlog::spdlog_header_only)
-target_link_libraries(SonoraPlay PRIVATE Sockpp::sockpp-static)
-target_link_libraries(SonoraPlay PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
-target_link_libraries(SonoraPlay PRIVATE unofficial::wintoast::wintoast)
-target_link_libraries(SonoraPlay PRIVATE windowsapp winhttp dwmapi)
+target_link_libraries(SonoraPlay PRIVATE SonoraApp Qt${QT_VERSION_MAJOR}::Widgets)
 
 # Unit testing (BUILD_TESTING comes from CTest, ON by default; -DBUILD_TESTING=OFF skips the tests)
 include(CTest)
@@ -192,6 +200,32 @@ if (BUILD_TESTING)
         target_include_directories(SonoraPlayTest PRIVATE ${FFMPEG_INCLUDE_DIRS})
     endif()
     add_test(AllTests SonoraPlayTest)
+
+    # the UI: settings, main window, mini player, theme, texts (with a QApplication, windows off screen)
+    set(UI_TEST_SOURCES test/ui/UiTestMain.cpp
+                        test/ui/UiTestSupport.cpp
+                        test/ui/LocalizationTest.cpp
+                        test/ui/ConnectionInfoTest.cpp
+                        test/ui/VolumeTest.cpp
+                        test/ui/MiniPlayerPolicyTest.cpp
+                        test/ui/ThemeTest.cpp
+                        test/ui/AppIconTest.cpp
+                        test/ui/ControlsTest.cpp
+                        test/ui/SettingsDlgTest.cpp
+                        test/ui/SoundSettingsTest.cpp
+                        test/ui/TurntableViewTest.cpp
+                        test/ui/MiniPlayerTest.cpp
+                        test/ui/TimeLabelTest.cpp
+                        test/ui/AppSettingsTest.cpp)
+
+    add_executable(SonoraPlayUiTest ${UI_TEST_SOURCES})
+    set_property(TARGET SonoraPlayUiTest PROPERTY CXX_STANDARD 20)
+    if (MSVC)
+        target_compile_options(SonoraPlayUiTest PRIVATE -wd4996)
+    endif()
+    target_include_directories(SonoraPlayUiTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test/ui")
+    target_link_libraries(SonoraPlayUiTest PRIVATE SonoraApp Qt${QT_VERSION_MAJOR}::Widgets GTest::gtest)
+    add_test(UiTests SonoraPlayUiTest)
 endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})

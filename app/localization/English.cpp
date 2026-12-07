@@ -673,6 +673,108 @@ namespace Localization::English
 		case StringID::ACCESSIBLE_RECORD:
 			return "Record"s;
 
+		case StringID::HELP_MORE:
+			return "More about %1"s;
+
+		case StringID::HELP_AIRPLAY_NAME:
+			return "The name you pick on your iPhone, iPad or Mac in the AirPlay list. Give each receiver at home its own name, e.g. \"Living room\". Changing it restarts the receiver: a running playback stops, then connect again."s;
+
+		case StringID::HELP_REQUIRE_PASSWORD:
+			return "Only devices that know the password can play, e.g. in a shared flat or an office. AirPlay 2 does not work with a password: while one is set, devices connect via AirPlay 1."s;
+
+		case StringID::HELP_PASSWORD:
+			return "The device asks for it the first time it connects. It is stored encrypted with your Windows account and never leaves this PC."s;
+
+		case StringID::HELP_AIRPLAY2:
+			return "iPhone, iPad and Mac with iOS 11, macOS 10.13 or newer connect via AirPlay 2: the audio is buffered ahead, so a weak Wi-Fi causes fewer dropouts, and apps that only offer AirPlay 2 speakers can play here. AirPlay 1 stays available in any case. Changing it restarts the receiver."s;
+
+		case StringID::HELP_DNS_SD:
+			return "How the receiver makes itself known on the network, so that it shows up in the AirPlay list. \"System\" uses the service built into Windows, \"Apple Bonjour\" the Bonjour service, if it is installed (e.g. with iTunes). If the receiver doesn't show up on your iPhone, try the other one. Changing it restarts the receiver."s;
+
+		case StringID::HELP_SOUND_DEVICE:
+			return "\"Windows default device\" follows the output chosen in Windows, also when it changes (e.g. headphones plugged in). Pick a device to always play there. A running playback is interrupted briefly to switch."s;
+
+		case StringID::HELP_EXCLUSIVE:
+			return "Sonora Play takes the device for itself and sends the audio unchanged, past the Windows mixer (bit-perfect). Other apps can't play through this device meanwhile, and the Windows volume and sound effects don't apply. Worth it with a good external DAC; otherwise leave it off."s;
+
+		case StringID::HELP_LATENCY:
+			return "How much audio is kept in reserve. \"Minimal\": play, pause and volume react fastest, but a weak Wi-Fi can cause dropouts. \"Stable\": more reserve, fewer dropouts, a slower reaction. \"Balanced\" suits most networks. Applies from the next connection; a running playback is interrupted for that."s;
+
+		case StringID::HELP_START_BUFFER:
+			return "With \"Custom\": how many milliseconds of audio are collected before the playback starts. More: a safer start on a busy network, but it starts later."s;
+
+		case StringID::HELP_NORMALIZE:
+			return "Evens out the loudness of quiet and loud tracks, so you don't have to reach for the volume between songs. It changes the dynamics a little: for careful listening leave it off."s;
+
+		case StringID::HELP_CROSSFEED:
+			return "For headphones: mixes a little of each channel into the other, as it happens with speakers in a room. Strictly separated stereo (e.g. old recordings) then doesn't sound \"inside the head\". With speakers, leave it off."s;
+
+		case StringID::HELP_EQUALIZER:
+			return "Raises or lowers 10 frequency bands, from the deep bass (31 Hz) to the air (16 kHz). It works on everything Sonora Play plays, the sound of other apps stays as it is. Changes are heard right away."s;
+
+		case StringID::HELP_EQ_PRESET:
+			return "Ready-made settings for the bands. Moving a band yourself switches to \"Custom\", which is kept. \"Reset\" puts all bands back to 0 dB."s;
+
+		case StringID::HELP_PREAMP:
+			return "Lowers the whole signal before the equalizer. Raised bands can make the sound louder than the maximum, which distorts it; set the preamp about as far below zero as your highest band is above."s;
+
+		case StringID::HELP_MEDIA_CONTROLS:
+			return "The buttons of Sonora Play and the media keys of your keyboard (play/pause, next, previous, volume) control the playback on your iPhone. Switched off, the buttons are inactive and the keys are left to Windows."s;
+
+		case StringID::HELP_SMTC:
+			return "Shows the track and the album art in the Windows media overlay (next to the volume) and on the lock screen, with play/pause and skip. The media keys then go through Windows."s;
+
+		case StringID::HELP_TRAY_ICON:
+			return "With the icon, closing the window keeps Sonora Play running in the tray: your iPhone still finds the receiver. Without it, closing the window quits Sonora Play."s;
+
+		case StringID::HELP_TRAY_TRACK_INFO:
+			return "While the window is hidden, a notification shows each new track with its cover. The track is also shown when you point at the tray icon."s;
+
+		case StringID::HELP_THEME:
+			return "\"System\" follows the light or dark mode of Windows and changes along with it. Light and dark keep their look regardless of Windows."s;
+
+		case StringID::HELP_KEEP_STICKY:
+			return "The main window stays above other windows, also when you work in another app."s;
+
+		case StringID::HELP_SPIN_RECORD:
+			return "The record in the main window turns while music is playing. It stands still when Windows animations are switched off or the window is minimized. Switch it off if the motion distracts you."s;
+
+		case StringID::HELP_TRACK_INFO:
+			return "Title, artist, album and cover, as your iPhone sends them. Switched off, only the name of the device is shown and Sonora Play doesn't ask for the track at all. Switching it on again may restart the receiver."s;
+
+		case StringID::HELP_CONNECTION_DETAILS:
+			return "A line below the track with the codec and the format, e.g. \"ALAC 44.1 kHz · 16-bit\" (lossless) or \"AAC 44.1 kHz\". Point at it for all details: protocol, encryption, latency, output mode."s;
+
+		case StringID::HELP_MINI_PLAYER:
+			return "A small player in a corner of the screen, always above other windows: the track, its cover and the buttons. Drag it into another corner, double-click it to open the main window, right-click it to hide it."s;
+
+		case StringID::HELP_MINI_CORNER:
+			return "Where the mini player sits. It keeps a little distance to the edges and the taskbar, also when the screens change."s;
+
+		case StringID::HELP_MINI_WHEN:
+			return "\"When the main window is minimized\": it appears as soon as the window is minimized or hidden in the tray while a device is playing. \"Always\": as long as a device is connected. \"Never\": only with the button \"Mini player\" in the main window or the tray menu."s;
+
+		case StringID::HELP_AUTOSTART:
+			return "Sonora Play starts in the tray when you sign in to Windows, without opening its window, so your iPhone finds the receiver right away."s;
+
+		case StringID::HELP_START_MINIMIZED:
+			return "When you start Sonora Play yourself, it goes straight to the tray (or to the taskbar, without a tray icon)."s;
+
+		case StringID::HELP_CHECK_UPDATES:
+			return "Once a day Sonora Play asks github.com for the latest release and tells you about a new version. Nothing about you or this PC is sent, and nothing is installed by itself."s;
+
+		case StringID::HELP_LANGUAGE:
+			return "\"Automatic\" follows the display language of Windows. Missing translations are shown in English. The new language is used after Sonora Play is restarted."s;
+
+		case StringID::HELP_LOG_TO_FILE:
+			return "Writes what happens (connections, formats, errors) to SonoraPlay.log in your user folder. It helps to find the cause of a problem, e.g. for a bug report. The file is limited to a few hundred kilobytes."s;
+
+		case StringID::HELP_LOG_FOLDER:
+			return "Opens the folder with SonoraPlay.log in Explorer. Attach the file to a bug report on GitHub."s;
+
+		case StringID::SUBTITLE_EXCLUSIVE:
+			return "Bit-perfect, past the Windows mixer"s;
+
 		}
 		throw runtime_error("undefined string-id");
 	}

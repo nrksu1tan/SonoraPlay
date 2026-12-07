@@ -8,6 +8,7 @@
 #include "ui/AppIcon.h"
 #include "ui/Controls.h"
 #include "ui/Graphics.h"
+#include "ui/Grouped.h"
 #include "ui/Icons.h"
 #include "ui/MiniPlayer.h"
 #include "ui/Style.h"
@@ -346,6 +347,8 @@ namespace
     void RenderSet(Context& context, bool full)
     {
         const auto S = [&context](int id) { return context.GetString(id); };
+        ui::ToggleSwitch::SetStateTexts(S(StringID::SWITCH_ON), S(StringID::SWITCH_OFF));
+        ui::HelpButton::SetAccessibleTemplate(S(StringID::HELP_MORE));
 
         // main window: idle, playing (+ its menu)
         {

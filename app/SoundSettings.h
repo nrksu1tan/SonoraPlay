@@ -47,6 +47,9 @@ public:
     // applies and stores a pending change right away
     void Flush();
 
+    // shows the settings of the config again (e.g. when the settings window is shown again)
+    void Reload();
+
 signals:
     // anything has changed (e.g. the summary)
     void Changed();

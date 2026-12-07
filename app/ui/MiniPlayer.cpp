@@ -1,10 +1,8 @@
 #include "ui/MiniPlayer.h"
 #include "ui/Graphics.h"
-#include "ui/Record.h"
 #include "ui/Theme.h"
 
 #include <QContextMenuEvent>
-#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QMenu>
@@ -13,7 +11,6 @@
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QScreen>
-#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -40,62 +37,67 @@ namespace ui
     }
 
     //
-    // the small record (it turns while playing)
+    // the album art: a small rounded square (hidden without art)
     //
-    class MiniDisc
+    class MiniCover
         : public QWidget
     {
     public:
-        explicit MiniDisc(QWidget* parent)
+        explicit MiniCover(QWidget* parent)
             : QWidget(parent)
         {
-            setFixedSize(56, 56);
+            setFixedSize(CoverSize, CoverSize);
             setAttribute(Qt::WA_TransparentForMouseEvents);
-
-            m_timer = new QTimer(this);
-            m_timer->setTimerType(Qt::PreciseTimer);
-            m_timer->setInterval(33);
-            connect(m_timer, &QTimer::timeout, this, [this]()
-                {
-                    const qreal seconds = m_clock.restart() / 1000.;
-                    m_angle = std::fmod(m_angle + 200. * std::min(seconds, 0.1), 360.);
-                    update();
-                });
         }
 
         void SetArtwork(const QImage& art)
         {
-            m_record.SetArtwork(art);
+            m_art = art;
+            m_scaled = {};
+            setVisible(!art.isNull());
             update();
         }
 
-        void SetTurning(bool turning)
+        bool HasArtwork() const noexcept
         {
-            turning = turning && Theme::Instance().AnimationsEnabled();
-
-            if (turning && !m_timer->isActive())
-            {
-                m_clock.start();
-                m_timer->start();
-            }
-            else if (!turning)
-            {
-                m_timer->stop();
-            }
+            return !m_art.isNull();
         }
 
     protected:
         void paintEvent(QPaintEvent*) override
         {
+            if (m_art.isNull())
+            {
+                return;
+            }
+            const qreal dpr = devicePixelRatioF();
+            const QSize pixels = (QSizeF(size()) * dpr).toSize();
+
+            if (m_scaled.isNull() || m_scaled.size() != pixels)
+            {
+                // centered square, scaled once
+                const int side = std::min(m_art.width(), m_art.height());
+                const QImage square = m_art.copy((m_art.width() - side) / 2, (m_art.height() - side) / 2, side, side);
+                m_scaled = square.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                m_scaled.setDevicePixelRatio(dpr);
+            }
             QPainter painter(this);
-            m_record.Paint(painter, QRectF(rect()), m_angle);
+            painter.setRenderHint(QPainter::Antialiasing);
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF(rect()), 6., 6.);
+            painter.setClipPath(clip);
+            painter.drawImage(QRectF(rect()), m_scaled);
+            painter.setClipping(false);
+            painter.setPen(QPen(QColor(128, 128, 128, 60), 1.));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5.5, 5.5);
         }
 
     private:
-        Record          m_record{ Record::Small };
-        qreal           m_angle{ 0. };
-        QTimer*         m_timer;
-        QElapsedTimer   m_clock;
+        static constexpr int CoverSize = 50;
+
+        QImage  m_art;
+        QImage  m_scaled;
     };
 
     MiniPlayer::MiniPlayer()
@@ -109,9 +111,10 @@ namespace ui
         layout->setContentsMargins(ShadowMargins.left() + 10, ShadowMargins.top() + 10, ShadowMargins.right() + 8, ShadowMargins.bottom() + 12);
         layout->setSpacing(6);
 
-        m_disc = new MiniDisc(this);
-        layout->addWidget(m_disc);
-        layout->addSpacing(4);
+        m_cover = new MiniCover(this);
+        m_cover->setVisible(false);
+        layout->addWidget(m_cover);
+        layout->addSpacing(6);
 
         auto* texts = new QVBoxLayout;
         texts->setSpacing(0);
@@ -235,7 +238,11 @@ namespace ui
 
     QPoint MiniPlayer::CornerPosition(ScreenCorner corner) const
     {
-        const QRect area = WorkArea();
+        return CornerPosition(WorkArea(), corner);
+    }
+
+    QPoint MiniPlayer::CornerPosition(const QRect& area, ScreenCorner corner)
+    {
         const bool left = corner == ScreenCorner::TopLeft || corner == ScreenCorner::BottomLeft;
         const bool top = corner == ScreenCorner::TopLeft || corner == ScreenCorner::TopRight;
 
@@ -273,7 +280,19 @@ namespace ui
 
     void MiniPlayer::SetArtwork(const QImage& art)
     {
-        m_disc->SetArtwork(art);
+        m_cover->SetArtwork(art);
+    }
+
+    bool MiniPlayer::HasArtwork() const noexcept
+    {
+        return m_cover->HasArtwork();
+    }
+
+    ScreenCorner MiniPlayer::NearestCorner(const QRect& area, const QPoint& center)
+    {
+        const bool left = center.x() < area.center().x();
+        const bool top = center.y() < area.center().y();
+        return top ? (left ? ScreenCorner::TopLeft : ScreenCorner::TopRight) : (left ? ScreenCorner::BottomLeft : ScreenCorner::BottomRight);
     }
 
     void MiniPlayer::SetProgress(std::optional<qreal> progress)
@@ -292,25 +311,15 @@ namespace ui
             m_playing = playing;
             m_playPause->SetGlyph(playing ? Glyph::Pause : Glyph::Play, isVisible());
         }
-        UpdateTurning();
     }
 
     void MiniPlayer::SetSession(bool active)
     {
-        m_session = active;
-        UpdateTurning();
-        update();
-    }
-
-    void MiniPlayer::SetSpinEnabled(bool enabled)
-    {
-        m_spinEnabled = enabled;
-        UpdateTurning();
-    }
-
-    void MiniPlayer::UpdateTurning()
-    {
-        m_disc->SetTurning(m_playing && m_session && m_spinEnabled && isVisible());
+        if (m_session != active)
+        {
+            m_session = active;
+            update();
+        }
     }
 
     void MiniPlayer::SetRemoteControlAvailable(bool available)
@@ -421,11 +430,7 @@ namespace ui
         {
             // into the nearest corner of the screen it's on now
             const QRect area = screen() ? screen()->availableGeometry() : WorkArea();
-            const QPoint center = geometry().center();
-            const bool left = center.x() < area.center().x();
-            const bool top = center.y() < area.center().y();
-            const ScreenCorner corner = top ? (left ? ScreenCorner::TopLeft : ScreenCorner::TopRight) :
-                (left ? ScreenCorner::BottomLeft : ScreenCorner::BottomRight);
+            const ScreenCorner corner = NearestCorner(area, geometry().center());
 
             m_anchor = nullptr;
             m_corner = corner;
@@ -454,15 +459,4 @@ namespace ui
         menu.exec(event->globalPos());
     }
 
-    void MiniPlayer::showEvent(QShowEvent* event)
-    {
-        QWidget::showEvent(event);
-        UpdateTurning();
-    }
-
-    void MiniPlayer::hideEvent(QHideEvent* event)
-    {
-        QWidget::hideEvent(event);
-        m_disc->SetTurning(false);
-    }
 }

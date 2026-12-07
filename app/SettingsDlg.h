@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "AppSettings.h"
+#include "MiniPlayerPolicy.h"
 #include "LayerCake.h"
 
 class QLabel;
@@ -78,12 +79,7 @@ struct SettingsValues
 };
 
 // when the mini player shows up by itself
-enum class MiniPlayerMode
-{
-    WhenMinimized,      // the main window is minimized or hidden in the tray
-    Always,             // while a sender is connected
-    Manually            // only with the button "Mini player"
-};
+using MiniPlayerMode = MiniPlayerPolicy::Mode;
 
 //
 // The settings window in the style of Windows 11: the sections on the left (with a search above them),
@@ -112,6 +108,12 @@ public:
 
     SettingsValues Values() const;
 
+    // shows other values (the window is kept and shown again: much faster than a new one); doesn't emit Changed
+    void Reload(const SettingsValues& values);
+
+    // the output devices, when they have been listed (in the background); keeps the selection
+    void SetDevices(const std::vector<std::pair<QString, QString>>& devices, const QString& current);
+
     void ShowPage(Page page);
     Page CurrentPage() const noexcept;
 
@@ -139,12 +141,14 @@ private:
         Page                page;
         QString             title;
         QString             subtitle;
+        QString             help;
         QPointer<QWidget>   row;
     };
 
     QScrollArea* AddPage(Page page, const QString& title, QVBoxLayout*& layout);
     ui::Card* AddGroup(QVBoxLayout* layout, const QString& header);
-    ui::Row* AddRow(Page page, ui::Card* card, const QString& title, QWidget* control, const QString& subtitle = {});
+    ui::Row* AddRow(Page page, ui::Card* card, const QString& title, QWidget* control, const QString& subtitle = {},
+        const QString& help = {});
     QString PageTitle(Page page) const;
 
     void CreateReceiverPage();
@@ -161,7 +165,7 @@ private:
     void Reveal(const Entry& entry);
     void NotifyChanged();
 
-    const SettingsValues                m_initial;
+    SettingsValues                      m_initial;
     const std::function<QString(int)>   m_getString;
     const SharedPtr<IValueCollection>   m_config;
 
