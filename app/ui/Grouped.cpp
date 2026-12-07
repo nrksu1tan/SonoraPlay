@@ -564,6 +564,12 @@ namespace ui
             m_flyout->close();
         }
         auto* flyout = new HelpFlyout(m_topic, m_text, this);
+
+        // (a window rendered off screen, e.g. for previews and tests: its flyout as well)
+        if (window() && window()->testAttribute(Qt::WA_DontShowOnScreen))
+        {
+            flyout->setAttribute(Qt::WA_DontShowOnScreen);
+        }
         flyout->Place(this);
         flyout->show();
         m_flyout = flyout;

@@ -1,104 +1,223 @@
-# Sonora Play
+<p align="center">
+  <img src="res/SonoraPlay.png" width="104" alt="">
+</p>
 
-**AirPlay 2 audio receiver for Windows.** Stream music from your iPhone, iPad or Mac to your PC speakers.
+<h1 align="center">Sonora Play</h1>
 
-> **Formerly ShairportQt.** Sonora Play is an independent continuation of
-> [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) by Frank Friemel, focused on Windows and AirPlay 2.
-> If you were looking for ShairportQt, you're in the right place.
+<p align="center">
+  <b>An AirPlay receiver for Windows.</b><br>
+  Play music from your iPhone, iPad or Mac on the speakers of your PC.
+</p>
 
-## Status
+<p align="center">
+  <a href="https://github.com/nrksu1tan/SonoraPlay/actions/workflows/build.yaml"><img src="https://github.com/nrksu1tan/SonoraPlay/actions/workflows/build.yaml/badge.svg" alt="Build"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/AirPlay-1%20%2B%202-555555" alt="AirPlay 1 + 2">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0"></a>
+</p>
 
-Sonora Play is in early development. Right now the code is ShairportQt 1.0.0.7 plus an experimental AirPlay 2 receiver.
-The renaming and the Windows-specific work are in progress.
+<p align="center">
+  <a href="https://github.com/nrksu1tan/SonoraPlay/releases/latest"><b>Download</b></a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#building">Building</a> ·
+  <a href="README.ru.md">Русский</a>
+</p>
 
-| Feature | State |
-|---|---|
-| AirPlay 1 (RAOP) audio | ✅ inherited from ShairportQt |
-| AirPlay 2 audio (buffered AAC/ALAC, pairing, PTP timing) | 🧪 experimental, off by default |
-| Remote control, track info and artwork | ✅ |
-| Windows media overlay (SMTC) and toast notifications | ✅ |
-| Platform | Windows 10/11 (x64, arm64) |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.png">
+    <img src="docs/images/main-light.png" width="860" alt="The main window of Sonora Play: a turntable with the album art on the record, the track and the controls next to it">
+  </picture>
+</p>
 
-To turn on AirPlay 2, check "AirPlay 2 (experimental)" in the options dialog. Details are in
-[docs/AirPlay2.md](docs/AirPlay2.md).
+Sonora Play shows up in the AirPlay list of your iPhone like any AirPlay speaker. Pick it, and the sound comes out of
+your PC: from Apple Music, Spotify, YouTube, podcasts or any other app. The album art turns on a record while the
+track plays, and you control the playback from the PC, the keyboard or the Windows media overlay.
 
-Sonora Play runs on Windows only. The Linux support of ShairportQt has been removed.
+> **Formerly ShairportQt.** Sonora Play continues [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) by
+> Frank Friemel, with AirPlay 2, a new interface and a focus on Windows. If you were looking for ShairportQt, you're in
+> the right place: Sonora Play takes over its settings.
 
-## Roadmap
+## Getting started
 
-- Security hardening of the network and audio parsers
-- Rebranding from ShairportQt and a new installer
-- Windows CI builds and GitHub releases
-- Better sync and latency (PTP drift correction), WASAPI audio output
-- AirPlay 2 together with password protection, and multi-room
+1. [Download](https://github.com/nrksu1tan/SonoraPlay/releases/latest) and run `SonoraPlay-<version>-setup.exe`.
+2. Start Sonora Play. It waits in the tray for a connection.
+3. On your iPhone or iPad, open **Control Center**, tap the AirPlay icon on the music controls and choose your PC.
+   On a Mac, choose it under **Control Center > Sound**, or with the AirPlay button of the app.
+
+The PC appears under its own name, or as "Sonora Play" if its name is a generic one like `DESKTOP-1A2B3C`. You can
+rename it in **Settings > Receiver**.
+
+Your iPhone and your PC have to be in the same network, and Windows has to treat that network as **private**. See
+[Troubleshooting](#troubleshooting) if the PC doesn't show up.
+
+## Features
+
+**Streaming**
+
+- AirPlay 2 and AirPlay 1, from iPhone, iPad and Mac
+- Lossless ALAC up to 48 kHz / 24-bit, and AAC
+- With AirPlay 2, the music goes on after a call, Siri or a notification
+- Title, artist, album and cover of the track
+- Play, pause, skip and volume from the PC, which control the playback on your iPhone
+- An optional password (AirPlay 1)
+
+**Sound**
+
+- Audio output through WASAPI, with an exclusive (bit-perfect) mode that bypasses the Windows mixer
+- Latency presets, from the quickest reaction to the most stable playback on a weak Wi-Fi
+- A 10-band equalizer with presets and a preamp, crossfeed for headphones and volume leveling
+
+**Windows**
+
+- The track and the controls in the Windows media overlay and on the lock screen
+- The media keys and the volume keys of your keyboard control the iPhone
+- A mini player in a corner of the screen, above all windows
+- Tray icon, notifications about new tracks, start with Windows
+- Light and dark theme, following Windows or chosen by you
+- Settings in the style of Windows 11, with a search and an explanation for every setting
+- One exe without extra runtimes. Sonora Play tells you when a new version is out.
+- English and Russian. German, Spanish, Catalan and Japanese cover the older parts of the app.
+
+<table>
+  <tr>
+    <td width="55%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
+        <img src="docs/images/settings-light.png" alt="The settings: sections on the left, cards on the right, and the explanation of the exclusive mode">
+      </picture>
+    </td>
+    <td width="45%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/mini-dark.png">
+        <img src="docs/images/mini-light.png" alt="The mini player: cover, track, previous, play/pause, next">
+      </picture>
+      <p>
+        <b>Settings</b>: every setting has a <code>?</code> with what it does, why and when to change it.<br><br>
+        <b>Mini player</b>: drag it into any corner, double-click it to open the main window, right-click it to hide it.
+      </p>
+    </td>
+  </tr>
+</table>
 
 ## Installation
 
-Download the latest version from the [Releases page](https://github.com/nrksu1tan/SonoraPlay/releases/latest).
 Sonora Play needs 64-bit Windows 10 (version 1809 or later) or Windows 11. On Arm64 PCs the x64 build runs under
-emulation.
+emulation. Download it from the [Releases page](https://github.com/nrksu1tan/SonoraPlay/releases/latest):
 
-- **Installer** (`SonoraPlay-<version>-setup.exe`, recommended): installs Sonora Play for all users in
-  `C:\Program Files\Sonora Play` and needs administrator rights. It adds a Start menu shortcut and, if you want, a
-  desktop icon and "start with Windows". It also adds Windows Firewall rules so that AirPlay senders can reach
-  Sonora Play on private and domain networks. To update, run the new installer: it closes Sonora Play and keeps
-  your settings.
-- **Portable** (`SonoraPlay-<version>-win64.zip`): unzip it anywhere and run `SonoraPlay.exe`. The exe is
-  self-contained and needs no other files. When Windows Firewall asks, allow access on private networks.
+| File | What it is |
+|---|---|
+| `SonoraPlay-<version>-setup.exe` | **The installer (recommended).** A regular Windows setup: installs Sonora Play for all users in `C:\Program Files\Sonora Play`, adds it to the Start menu, opens the Windows Firewall for it on private networks and can start it with Windows. To update, run the setup of the new version: your settings stay. |
+| `SonoraPlay-<version>-win64.zip` | **Portable.** Unzip it anywhere and run `SonoraPlay.exe`. When Windows Firewall asks, allow access on private networks. |
+| `SHA256SUMS.txt` | The SHA-256 hashes of both files. Compare them with `Get-FileHash <file>` in PowerShell. |
 
-Sonora Play isn't code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC" the first time
-you start the installer or the exe. Click **More info**, then **Run anyway**. Your browser may also warn that the
-file isn't commonly downloaded. Each release lists the SHA-256 hashes of its files in `SHA256SUMS.txt`. To check
-that a download is intact, compare it with the output of `Get-FileHash <file>` in PowerShell.
+Sonora Play isn't code-signed yet. The first time you start it, Microsoft Defender SmartScreen may show "Windows
+protected your PC": click **More info**, then **Run anyway**.
 
-Your iPhone, iPad or Mac only finds Sonora Play if your PC's network is set to **Private** in the Windows network
-settings. The firewall rules don't cover public networks.
+To uninstall, use **Settings > Apps** in Windows. Your settings stay in `%APPDATA%\Sonora Play` and are used again if
+you install Sonora Play later.
 
-To uninstall, use Settings > Apps. Your settings stay in your user profile and are used again if you reinstall.
+## Keyboard
 
-## Building (Windows)
+| Keys | In the main window |
+|---|---|
+| <kbd>Ctrl</kbd> + <kbd>,</kbd> | Settings |
+| <kbd>Ctrl</kbd> + <kbd>E</kbd> | Sound and equalizer |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | Mini player |
+| <kbd>Ctrl</kbd> + <kbd>M</kbd> | Minimize to the tray |
+| <kbd>F1</kbd> | About |
+| <kbd>F10</kbd> or right-click | The menu |
+| <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Quit (closing the window keeps Sonora Play in the tray) |
 
-You'll need:
+The media keys (play/pause, next, previous) and the volume keys control the iPhone while it's connected, in any app.
 
-- Visual Studio 2022 or newer with the "Desktop development with C++" workload, which includes CMake and Ninja
-- Git
-- [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer, only to build the installer
+## Troubleshooting
 
-The dependencies come from [vcpkg](https://github.com/microsoft/vcpkg) and are linked statically: Qt 6 (`qtbase`),
-OpenSSL, spdlog, sockpp, WinToast, GTest, and FFmpeg (`avcodec`, `swresample`) for AirPlay 2.
+<details>
+<summary><b>My iPhone doesn't show the PC in the AirPlay list</b></summary>
 
-1. Clone vcpkg next to this repository, because the CMake presets look for it in `..\vcpkg`. Use a full clone, not
-   `--depth 1`: `vcpkg.json` pins the dependency versions with a `builtin-baseline` commit.
+- The iPhone and the PC have to be in the same network. Guest networks often keep devices apart.
+- In Windows, open **Settings > Network & internet**, choose your connection and set it to **Private network**. On a
+  public network, Windows Firewall blocks AirPlay.
+- The portable version: when Windows Firewall asked for access, it has to be allowed on private networks. Check
+  **Windows Security > Firewall & network protection > Allow an app through firewall**.
+- In **Settings > Receiver > Service Discovery**, try the other option. "Apple Bonjour" needs the Bonjour service,
+  which comes with iTunes, for example.
+- A VPN on the PC or on the iPhone can hide the devices from each other.
+
+</details>
+
+<details>
+<summary><b>The sound stutters or drops out</b></summary>
+
+Choose **Stable** under **Settings > Sound > Latency**. A PC connected by cable and an iPhone on 5 GHz Wi-Fi help, too.
+With AirPlay 2 the sound is buffered ahead, so keep it on in **Settings > Receiver**.
+
+</details>
+
+<details>
+<summary><b>The playback stops when a call comes in</b></summary>
+
+That's AirPlay 1. With AirPlay 2, iOS keeps the connection during calls, Siri and notifications. AirPlay 2 is on by
+default, but it doesn't work while a password is set: remove the password in **Settings > Receiver**.
+
+</details>
+
+<details>
+<summary><b>Does Sonora Play send any data?</b></summary>
+
+Only the sound and the track information go between your devices in your network. Apart from that, Sonora Play asks
+github.com once a day for the latest release, which you can switch off in **Settings > System**. Nothing about you or
+your PC is sent.
+
+</details>
+
+<details>
+<summary><b>Where are the settings and the log?</b></summary>
+
+The settings are in `%APPDATA%\Sonora Play\config.json`. The password and the AirPlay 2 key are encrypted for your
+Windows account. With **Settings > System > Write a log file**, Sonora Play writes `SonoraPlay.log` to your user
+folder. The button next to it opens the folder. Please attach the log to bug reports.
+
+</details>
+
+## Building
+
+You'll need Visual Studio 2022 or newer with the "Desktop development with C++" workload (it includes CMake and Ninja),
+Git, and [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer for the installer. The dependencies come from
+[vcpkg](https://github.com/microsoft/vcpkg) and are linked statically: Qt 6 (`qtbase`), OpenSSL, spdlog, sockpp,
+WinToast, GoogleTest, and FFmpeg (`avcodec`, `swresample`) for AirPlay 2.
+
+1. Clone vcpkg next to this repository, where the CMake presets look for it. Use a full clone, not `--depth 1`, because
+   `vcpkg.json` pins the versions with a `builtin-baseline` commit.
 
    ```
    git clone https://github.com/microsoft/vcpkg ..\vcpkg
    ..\vcpkg\bootstrap-vcpkg.bat -disableMetrics
    ```
 
-2. Open the "x64 Native Tools Command Prompt" or "Developer PowerShell" for Visual Studio in the repository folder,
-   then configure and build:
+2. In a "Developer PowerShell for Visual Studio" in the repository folder, configure and build:
 
    ```
    cmake --preset x64-Release
    cmake --build out\build\x64-Release
    ```
 
-   The first configure builds Qt, FFmpeg, OpenSSL and the other dependencies, which takes an hour or more. vcpkg
-   caches them, so later builds are fast. The result is `out\build\x64-Release\SonoraPlay.exe`, a single exe that
-   needs no DLLs. You can also open the folder in Visual Studio and pick the `x64-Release` preset there.
+   The first configure builds Qt, FFmpeg, OpenSSL and the rest, which takes an hour or more. vcpkg caches them, so
+   later builds are quick. To save time, add `-DVCPKG_HOST_TRIPLET=x64-windows-static` to the first command: otherwise
+   vcpkg builds Qt a second time as a host tool. The result is `out\build\x64-Release\SonoraPlay.exe`, which needs no
+   DLLs.
 
-   To save time, add `-DVCPKG_HOST_TRIPLET=x64-windows-static` to the first command. Otherwise vcpkg builds Qt a
-   second time, as a dynamic host tool.
-
-3. The unit tests (`SonoraPlayTest.exe`) are built together with the app. To run them:
+3. Run the tests: `SonoraPlayTest` (protocols, audio, network) and `SonoraPlayUiTest` (settings, windows, texts,
+   theme).
 
    ```
    ctest --test-dir out\build\x64-Release --output-on-failure
    ```
 
-   To build without the tests, configure with `cmake --preset x64-Release -DBUILD_TESTING=OFF`.
-
-4. To build the installer, pass the version to the Inno Setup compiler:
+4. Build the installer:
 
    ```
    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.2.3 installer\SonoraPlay.iss
@@ -106,30 +225,48 @@ OpenSSL, spdlog, sockpp, WinToast, GTest, and FFmpeg (`avcodec`, `swresample`) f
 
    It writes `installer\Output\SonoraPlay-1.2.3-setup.exe`.
 
-GitHub Actions builds and tests every push and pull request the same way (`.github/workflows/build.yaml`) and
-publishes a release for every `v*` tag. [docs/RELEASING.md](docs/RELEASING.md) explains how to cut a release.
+`SonoraPlay.exe --ui-preview=<folder>` renders all windows in light and dark, English and Russian, to PNG files
+(the screenshots above come from it). `--export-icon=<folder>` writes the app icon.
+
+GitHub Actions builds and tests every push the same way and publishes a release for every `v*` tag, see
+[docs/RELEASING.md](docs/RELEASING.md).
+
+### Project layout
+
+| Folder | Contents |
+|---|---|
+| `app/` | The application: main window, settings, tray, system integration |
+| `app/ui/` | The look: theme, style, controls, turntable, mini player, icons (all drawn in code) |
+| `app/localization/` | The texts in all languages |
+| `lib/` | AirPlay 1 (RAOP) and AirPlay 2, audio decoding, WASAPI output, sound processing |
+| `test/`, `test/ui/` | Unit tests and UI tests (GoogleTest) |
+| `installer/` | The Inno Setup script |
+| `docs/` | AirPlay 2 notes, release process |
+
+## Contributing
+
+Bug reports and pull requests are welcome. For a bug, describe your Windows version, the sending device and app, and
+attach `SonoraPlay.log` (see [above](#troubleshooting)). Please keep pull requests focused, and make sure that both
+test programs pass.
 
 ## Credits
 
 Sonora Play is built on the work of these people and projects:
 
-- **Frank Friemel**, author of [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) and Shairport4w. Sonora Play
-  is based on his code.
-- **James Laird**, author of the original [Shairport](https://github.com/abrasive/shairport).
+- **Frank Friemel**, author of [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) and Shairport4w, on whose
+  code Sonora Play is based
+- **James Laird**, author of the original [Shairport](https://github.com/abrasive/shairport)
 - **Adrien Toubiana** ([adrientoub](https://github.com/adrientoub)), author of the AirPlay 2 receiver
-  ([ShairportQt PR #45](https://github.com/Frank-Friemel/ShairportQt/pull/45)).
+  ([ShairportQt PR #45](https://github.com/Frank-Friemel/ShairportQt/pull/45))
 - **Mike Brady** and the [Shairport Sync](https://github.com/mikebrady/shairport-sync) contributors, for the FairPlay
-  setup replies (MIT License).
-- **[maboroshin](https://github.com/maboroshin)**, for the Japanese translation.
-- Third-party code included in this repository:
-  - [cpp-httplib](https://github.com/yhirose/cpp-httplib) by Yuji Hirose (MIT)
-  - [RapidJSON](https://github.com/Tencent/rapidjson) by Tencent and Milo Yip (MIT)
-  - Apple's `dns_sd.h` (BSD-3-Clause)
-- Libraries used at build time: Qt, OpenSSL, spdlog, sockpp, WinToast, FFmpeg and GoogleTest.
+  setup replies (MIT License)
+- **[maboroshin](https://github.com/maboroshin)**, for the Japanese translation
+- Code included in this repository: [cpp-httplib](https://github.com/yhirose/cpp-httplib) by Yuji Hirose (MIT),
+  [RapidJSON](https://github.com/Tencent/rapidjson) by Tencent and Milo Yip (MIT), Apple's `dns_sd.h` (BSD-3-Clause)
+- Libraries: Qt, OpenSSL, spdlog, sockpp, WinToast, FFmpeg and GoogleTest
 
 ## License
 
-GPL-3.0, the same license as ShairportQt. See [LICENSE](LICENSE). Some files carry their own MIT or BSD notices, which
-are kept in the source.
+[GPL-3.0](LICENSE), like ShairportQt. Some files carry their own MIT or BSD notices, which are kept in the source.
 
 AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. Sonora Play is not affiliated with or endorsed by Apple.

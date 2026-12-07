@@ -28,8 +28,8 @@ method, path and content type.
 | Password protection | ❌ AP2 is disabled while a password is set (only AP1 is advertised) |
 | HomeKit pairing, multi-room, video, mirroring… | ❌ see [AirPlay2-OptionalFeatures.md](AirPlay2-OptionalFeatures.md) |
 
-AP2 is **off by default** and marked *experimental*. Enable it with the "AirPlay 2 (experimental)" checkbox in the options
-dialog or the `EnableAirPlay2` config value. It is only available when the build found FFmpeg.
+AP2 is **on by default**. Switch it off under Settings > Receiver > AirPlay 2 (config value `EnableAirPlay2`). It is only
+available when the build found FFmpeg.
 
 ## Dependencies
 

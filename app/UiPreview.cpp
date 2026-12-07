@@ -106,6 +106,45 @@ namespace
         return image;
     }
 
+    // a shown widget rendered at twice its size (sharp on high-DPI screens)
+    QPixmap Grab2x(QWidget* widget)
+    {
+        QPixmap pixmap(widget->size() * 2);
+        pixmap.setDevicePixelRatio(2.);
+        pixmap.fill(Qt::transparent);
+        widget->render(&pixmap, QPoint(), QRegion(), QWidget::DrawWindowBackground | QWidget::DrawChildren);
+        return pixmap;
+    }
+
+    // a screenshot for the README: rounded, a hairline and a soft shadow, on a transparent background
+    QImage Framed(const QPixmap& content, bool dark)
+    {
+        const qreal dpr = content.devicePixelRatio();
+        const QSizeF size = QSizeF(content.size()) / dpr;
+        constexpr qreal margin = 28.;
+        constexpr qreal radius = 10.;
+
+        QImage canvas(((size + QSizeF(2 * margin, 2 * margin)) * dpr).toSize(), QImage::Format_ARGB32_Premultiplied);
+        canvas.setDevicePixelRatio(dpr);
+        canvas.fill(Qt::transparent);
+
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF rect(QPointF(margin, margin), size);
+        ui::gfx::DrawShadow(painter, rect, radius, 22., QPointF(0., 8.), QColor(0, 0, 0, dark ? 150 : 60));
+
+        QPainterPath clip;
+        clip.addRoundedRect(rect, radius, radius);
+        painter.save();
+        painter.setClipPath(clip);
+        painter.drawPixmap(rect.topLeft(), content);
+        painter.restore();
+        painter.setPen(QPen(dark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 30), 1.));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+        return canvas;
+    }
+
     struct Context
     {
         QDir                        directory;
@@ -275,7 +314,7 @@ namespace
     }
 
     // the mini player in a state, on a piece of "desktop"
-    QImage MiniView(Context& context, MainState state)
+    QImage MiniView(Context& context, MainState state, bool desktop = true)
     {
         ui::MiniPlayer mini;
         mini.SetTexts(context.GetString(StringID::MINI_OPEN), context.GetString(StringID::MINI_HIDE));
@@ -305,15 +344,21 @@ namespace
             }
         }
         mini.resize(mini.sizeHint());
-        const QPixmap pixmap = Grab(&mini);
+        const QPixmap shown = Grab(&mini);
+        const QPixmap pixmap = desktop ? shown : Grab2x(&mini);
 
         QImage canvas((pixmap.size() / pixmap.devicePixelRatio() + QSize(40, 40)) * pixmap.devicePixelRatio(), QImage::Format_ARGB32_Premultiplied);
         canvas.setDevicePixelRatio(pixmap.devicePixelRatio());
+        canvas.fill(Qt::transparent);
         QPainter painter(&canvas);
-        QLinearGradient desktop(0, 0, canvas.width(), canvas.height());
-        desktop.setColorAt(0., ui::Theme::Instance().IsDark() ? QColor(0x1B, 0x26, 0x3B) : QColor(0xC9, 0xD8, 0xEA));
-        desktop.setColorAt(1., ui::Theme::Instance().IsDark() ? QColor(0x3A, 0x22, 0x3F) : QColor(0xEC, 0xD6, 0xE0));
-        painter.fillRect(QRectF(QPointF(), QSizeF(canvas.size()) / canvas.devicePixelRatio()), desktop);
+
+        if (desktop)
+        {
+            QLinearGradient gradient(0, 0, canvas.width(), canvas.height());
+            gradient.setColorAt(0., ui::Theme::Instance().IsDark() ? QColor(0x1B, 0x26, 0x3B) : QColor(0xC9, 0xD8, 0xEA));
+            gradient.setColorAt(1., ui::Theme::Instance().IsDark() ? QColor(0x3A, 0x22, 0x3F) : QColor(0xEC, 0xD6, 0xE0));
+            painter.fillRect(QRectF(QPointF(), QSizeF(canvas.size()) / canvas.devicePixelRatio()), gradient);
+        }
         painter.drawPixmap(QPointF(20, 20), pixmap);
         painter.end();
         return canvas;
@@ -375,6 +420,7 @@ namespace
                 std::min<qreal>(anchor.y() - shadow, view->height() - menuSize.height())), menuPixmap);
             painter.end();
             context.Save(composed, QStringLiteral("main-menu"));
+            context.Save(Framed(Grab2x(view.get()), ui::Theme::Instance().IsDark()), QStringLiteral("readme-main"));
         }
         if (full)
         {
@@ -399,8 +445,9 @@ namespace
             context.Save(twice, QStringLiteral("main-playing-2x"));
         }
 
-        // the mini player
+        // the mini player (on a "desktop", and as it is for the README)
         context.Save(MiniView(context, MainState::Playing), QStringLiteral("mini-playing"));
+        context.Save(MiniView(context, MainState::Playing, false), QStringLiteral("readme-mini"));
 
         if (full)
         {
@@ -444,6 +491,38 @@ namespace
                     Settle();
                     context.Save(dialog.grab(), QString::fromLatin1(name) + QStringLiteral("-end"));
                     bar->setValue(0);
+                }
+            }
+            // the explanation of a setting (the "?")
+            {
+                dialog.ShowPage(SettingsDlg::Page::Sound);
+                Settle();
+                ui::Row* exclusive = nullptr;
+
+                for (ui::Row* row : dialog.findChildren<ui::Row*>())
+                {
+                    if (row->Title()->text() == S(StringID::LABEL_EXCLUSIVE_MODE))
+                    {
+                        exclusive = row;
+                    }
+                }
+                if (exclusive && exclusive->Help())
+                {
+                    QWidget* flyout = exclusive->Help()->ShowFlyout();
+                    Settle();
+                    const QPoint offset = flyout->geometry().topLeft() - dialog.geometry().topLeft();
+                    QPixmap composed = dialog.grab();
+                    QPixmap composed2x = Grab2x(&dialog);
+                    {
+                        QPainter painter(&composed);
+                        painter.drawPixmap(offset, flyout->grab());
+                        QPainter painter2x(&composed2x);
+                        painter2x.drawPixmap(offset, Grab2x(flyout));
+                    }
+                    flyout->close();
+                    Settle();
+                    context.Save(composed, QStringLiteral("settings-help"));
+                    context.Save(Framed(composed2x, ui::Theme::Instance().IsDark()), QStringLiteral("readme-settings"));
                 }
             }
             if (full)
