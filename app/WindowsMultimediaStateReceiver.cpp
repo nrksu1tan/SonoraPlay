@@ -23,6 +23,32 @@ using winrt::Windows::Storage::Streams::DataWriter;
 using winrt::Windows::Storage::Streams::InMemoryRandomAccessStream;
 using winrt::Windows::Storage::Streams::RandomAccessStreamReference;
 
+namespace
+{
+    // winrt::hresult_error does *not* derive from std::exception
+    void LogWinRtError(const char* what, const winrt::hresult_error& e) noexcept
+    {
+        try
+        {
+            spdlog::error("{}: 0x{:08X} {}", what, static_cast<uint32_t>(e.code().value), winrt::to_string(e.message()));
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void LogError(const char* what, const char* reason) noexcept
+    {
+        try
+        {
+            spdlog::error("{}: {}", what, reason ? reason : "unknown error");
+        }
+        catch (...)
+        {
+        }
+    }
+}
+
 MultimediaStateReceiver::MultimediaStateReceiver(bool enabledByConfig)
     : m_enabledByConfig{ enabledByConfig }
 {
@@ -62,47 +88,84 @@ void MultimediaStateReceiver::Initialize(IMultimediaStateProvider* provider, QOb
     }
 }
 
+bool MultimediaStateReceiver::IsActive() const noexcept
+{
+    return m_active;
+}
+
 void MultimediaStateReceiver::Start() noexcept
 {
     try
     {
         unique_lock<mutex> guard{ m_mtx };
-        
+
         if (!m_thread.joinable())
         {
+            if (!m_provider)
+            {
+                // not initialized (yet) or cleaned up already
+                return;
+            }
             shared_ptr<promise<HRESULT>> promiseInitializedOk = make_shared<promise<HRESULT>>();
             auto initializedOk = promiseInitializedOk->get_future();
             m_stop = false;
 
+            // Any exception escaping this (noexcept) thread function would terminate the app.
+            // Keep in mind: winrt::hresult_error does *not* derive from std::exception, it is thrown e.g.
+            // on Windows "N" editions without the media features, by Update() or by the thumbnail stream.
             auto t = thread([this, promiseInitializedOk = move(promiseInitializedOk)]() noexcept {
-                bool apartmentInitOk = false;
                 bool startResultSignaled = false;
+
+                const auto signalStartResult = [&startResultSignaled, &promiseInitializedOk](HRESULT result) noexcept
+                {
+                    if (!startResultSignaled)
+                    {
+                        startResultSignaled = true;
+
+                        try
+                        {
+                            promiseInitializedOk->set_value(result);
+                        }
+                        catch (...)
+                        {
+                        }
+                    }
+                };
 
                 try
                 {
-                    winrt::init_apartment(winrt::apartment_type::single_threaded);
-                    apartmentInitOk = true;
+                    // The SMTC objects are agile and their events are raised on background threads.
+                    // So a multi-threaded apartment does the job (a single-threaded apartment would need a message pump).
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
                 }
-                catch (const exception& e)
+                catch (const winrt::hresult_error& e)
                 {
-                    spdlog::warn("failed to initialize apartment MultimediaStateReceiver: {}", e.what());
+                    LogWinRtError("failed to initialize apartment of MultimediaStateReceiver", e);
+                    signalStartResult(FAILED(e.code().value) ? e.code().value : E_FAIL);
+                    return;
                 }
-                const ScopeContext cleanupApartment([&apartmentInitOk]{
-                    if (apartmentInitOk)
-                    {
-                        winrt::uninit_apartment();
-                    }
+                catch (...)
+                {
+                    LogError("failed to initialize apartment of MultimediaStateReceiver", nullptr);
+                    signalStartResult(E_FAIL);
+                    return;
+                }
+                const ScopeContext cleanupApartment([]{
+                    winrt::uninit_apartment();
                 });
 
                 SystemMediaTransportControls smtc{nullptr};
                 HRESULT hr = E_FAIL;
 
+                // note: ScopeContext swallows exceptions thrown by the cleanup function
                 const ScopeContext cleanupSmtc([&smtc]{
                     if (smtc)
                     {
+                        const ScopeContext release([&smtc] {
+                            smtc = nullptr;
+                        });
                         smtc.DisplayUpdater().ClearAll();
                         smtc.IsEnabled(false);
-                        smtc = nullptr;
                     }
                 });
 
@@ -117,58 +180,85 @@ void MultimediaStateReceiver::Start() noexcept
                             reinterpret_cast<HWND>(m_windowHandle), winrt::guid_of<SystemMediaTransportControls>(),
                             winrt::put_abi(smtc));
 
-                        if (FAILED(hr))
+                        if (FAILED(hr) || !smtc)
                         {
                            throw runtime_error("failed to activate SystemMediaTransportControls");
                         }
-                        promiseInitializedOk->set_value(hr);
-                        startResultSignaled = true;
                     }
-                    atomic_int64_t lastPlayPauseButtonPress = 0;
+                    // shared with the event handler: a handler, which is running while we remove it,
+                    // must not touch the locals of this (possibly finished) thread
+                    const auto lastPlayPauseButtonPressPtr = make_shared<atomic_int64_t>(0);
+                    atomic_int64_t& lastPlayPauseButtonPress = *lastPlayPauseButtonPressPtr;
 
                     smtc.IsStopEnabled(false);
 
-                    auto token = smtc.ButtonPressed([this, &lastPlayPauseButtonPress, &smtc](const SystemMediaTransportControls&,
+                    auto token = smtc.ButtonPressed([this, lastPlayPauseButtonPressPtr](const SystemMediaTransportControls& sender,
                         const SystemMediaTransportControlsButtonPressedEventArgs& args)
                         {
-                            using Button = SystemMediaTransportControlsButton;
-
-                            const auto button = args.Button();
-
-                            switch (button)
+                            // raised on a background thread
+                            try
                             {
-                                case Button::Pause:
-                                case Button::Play:
-                                {
-                                    lastPlayPauseButtonPress = ::time(nullptr);
-                                    m_provider->PlayPause();
-                                    smtc.IsPlayEnabled(button == Button::Pause);
-                                    smtc.IsPauseEnabled(button == Button::Play);
-                                    smtc.PlaybackStatus(button == Button::Play ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
-                                }
-                                break;
+                                using Button = SystemMediaTransportControlsButton;
 
-                                case Button::Next:
+                                IMultimediaStateProvider* provider = m_provider;
+
+                                if (!provider)
                                 {
-                                    m_provider->SkipNext();
+                                    return;
                                 }
-                                break;
-                                
-                                case Button::Previous:
+                                const auto button = args.Button();
+
+                                switch (button)
                                 {
-                                    m_provider->SkipPrevious();
+                                    case Button::Pause:
+                                    case Button::Play:
+                                    {
+                                        *lastPlayPauseButtonPressPtr = ::time(nullptr);
+                                        provider->PlayPause();
+                                        sender.IsPlayEnabled(button == Button::Pause);
+                                        sender.IsPauseEnabled(button == Button::Play);
+                                        sender.PlaybackStatus(button == Button::Play ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
+                                    }
+                                    break;
+
+                                    case Button::Next:
+                                    {
+                                        provider->SkipNext();
+                                    }
+                                    break;
+
+                                    case Button::Previous:
+                                    {
+                                        provider->SkipPrevious();
+                                    }
+                                    break;
+
+                                    default:
+                                    break;
                                 }
-                                break;
-                            
-                                default:
-                                break;
+                            }
+                            catch (const winrt::hresult_error& e)
+                            {
+                                LogWinRtError("failed to handle SMTC button", e);
+                            }
+                            catch (const exception& e)
+                            {
+                                LogError("failed to handle SMTC button", e.what());
+                            }
+                            catch (...)
+                            {
+                                LogError("failed to handle SMTC button", nullptr);
                             }
                         });
-    
+
                     const ScopeContext cleanupButtonHandler([&smtc, &token]() {
                         // remove event handler
                         smtc.ButtonPressed(token);
                     });
+
+                    // signal success *before* locking m_mtx (Start() holds it while waiting for us)
+                    signalStartResult(S_OK);
+
                     unique_lock<mutex> guard{ m_mtx };
 
                     bool prevIsEnabled = m_isEnabled;
@@ -184,6 +274,13 @@ void MultimediaStateReceiver::Start() noexcept
                     smtc.PlaybackStatus(m_isPlaying ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
 
                     smtc.IsEnabled(m_isEnabled);
+
+                    // now we're up and running
+                    m_active = true;
+
+                    const ScopeContext resetActive([this] {
+                        m_active = false;
+                    });
 
                     while (!m_stop)
                     {
@@ -241,9 +338,9 @@ void MultimediaStateReceiver::Start() noexcept
                                 prevIsPlaying = isPlaying;
                             }
                         }
-                        
+
                         // handle track info
-                        if (hasNewTrackInfo)
+                        if (hasNewTrackInfo && m_provider)
                         {
                             try
                             {
@@ -278,35 +375,45 @@ void MultimediaStateReceiver::Start() noexcept
                                     {
                                         try
                                         {
-                                            InMemoryRandomAccessStream thumbnailStream;
-                                            DataWriter writer(thumbnailStream);
-                                            
-                                            auto store = async(launch::async, [&writer, &art]() -> bool {
-                                                writer.WriteBytes(winrt::array_view<const uint8_t>(art.data(), art.data() + art.size()));
-                                                writer.StoreAsync().get();
-                                                return writer.FlushAsync().get();
-                                            });
-                                            const bool stored = store.get();
-
-                                            writer.DetachStream();
-                                            writer.DetachBuffer();
-                                            thumbnailStream.Seek(0);
-                                            
-                                            if (stored)
+                                            if (art.empty())
                                             {
-                                                const auto thumbnail = RandomAccessStreamReference::CreateFromStream(thumbnailStream);
-                                                updater.Thumbnail(thumbnail);
+                                                updater.Thumbnail(nullptr);
                                                 swap(art, prevArt);
                                                 commitUpdate = true;
                                             }
                                             else
                                             {
-                                                spdlog::error("could not store smtc thumbnail to stream");
+                                                InMemoryRandomAccessStream thumbnailStream;
+                                                DataWriter writer(thumbnailStream);
+
+                                                // blocking on async operations is fine in a multi-threaded apartment
+                                                writer.WriteBytes(winrt::array_view<const uint8_t>(art.data(), art.data() + art.size()));
+                                                writer.StoreAsync().get();
+                                                const bool stored = writer.FlushAsync().get();
+
+                                                writer.DetachStream();
+                                                thumbnailStream.Seek(0);
+
+                                                if (stored)
+                                                {
+                                                    const auto thumbnail = RandomAccessStreamReference::CreateFromStream(thumbnailStream);
+                                                    updater.Thumbnail(thumbnail);
+                                                    swap(art, prevArt);
+                                                    commitUpdate = true;
+                                                }
+                                                else
+                                                {
+                                                    spdlog::error("could not store smtc thumbnail to stream");
+                                                }
                                             }
                                         }
-                                        catch(const exception& e)
+                                        catch (const winrt::hresult_error& e)
                                         {
-                                            spdlog::error("failed to set smtc thumbnail: {}", e.what());                                       
+                                            LogWinRtError("failed to set smtc thumbnail", e);
+                                        }
+                                        catch (const exception& e)
+                                        {
+                                            LogError("failed to set smtc thumbnail", e.what());
                                         }
                                     }
 
@@ -316,9 +423,13 @@ void MultimediaStateReceiver::Start() noexcept
                                     }
                                 }
                             }
-                            catch(const exception& e)
+                            catch (const winrt::hresult_error& e)
                             {
-                                spdlog::error("failed to set smtc track info: {}", e.what());                                       
+                                LogWinRtError("failed to set smtc track info", e);
+                            }
+                            catch (const exception& e)
+                            {
+                                LogError("failed to set smtc track info", e.what());
                             }
                         }
 
@@ -326,13 +437,24 @@ void MultimediaStateReceiver::Start() noexcept
                         guard.lock();
                    }
                 }
+                catch (const winrt::hresult_error& e)
+                {
+                    // degrade gracefully: the system integrated media control is just not available
+                    LogWinRtError("SystemMediaTransportControls are not available", e);
+                    signalStartResult(FAILED(e.code().value) ? e.code().value : E_FAIL);
+                }
                 catch (const exception& e)
                 {
-                    if (!startResultSignaled)
-                    {
-                        promiseInitializedOk->set_value(hr);
-                    }
+                    LogError("SystemMediaTransportControls are not available", e.what());
+                    signalStartResult(FAILED(hr) ? hr : E_FAIL);
                 }
+                catch (...)
+                {
+                    LogError("SystemMediaTransportControls are not available", nullptr);
+                    signalStartResult(FAILED(hr) ? hr : E_FAIL);
+                }
+                // make sure the starter never waits forever
+                signalStartResult(E_FAIL);
             });
 
             const HRESULT hr = initializedOk.get();
@@ -356,7 +478,11 @@ void MultimediaStateReceiver::Start() noexcept
     }
     catch (const exception& e)
     {
-         spdlog::error("failed to start MultimediaStateReceiver's SystemMediaTransportControls: {}", e.what());
+         LogError("failed to start MultimediaStateReceiver's SystemMediaTransportControls", e.what());
+    }
+    catch (...)
+    {
+         LogError("failed to start MultimediaStateReceiver's SystemMediaTransportControls", nullptr);
     }
 }
 
@@ -375,9 +501,16 @@ void MultimediaStateReceiver::Stop() noexcept
     }
     if (t.joinable())
     {
-        t.join();
-        spdlog::info("succeeded to cleanup MultimediaStateReceiver's SystemMediaTransportControls");
+        try
+        {
+            t.join();
+            spdlog::info("succeeded to cleanup MultimediaStateReceiver's SystemMediaTransportControls");
+        }
+        catch (...)
+        {
+        }
     }
+    m_active = false;
 }
 
 void MultimediaStateReceiver::Cleanup() noexcept

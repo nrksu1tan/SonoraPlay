@@ -16,6 +16,7 @@
 #include <QSystemTrayIcon>
 #include <QAction>
 #include <QSharedMemory>
+#include <QTimer>
 
 #include <future>
 #include <atomic>
@@ -24,6 +25,8 @@
 #include <mutex>
 #include <list>
 #include <chrono>
+#include <functional>
+#include <vector>
 #include <stdint.h>
 #include <LayerCake.h>
 #include "RaopServer.h"
@@ -55,8 +58,16 @@ public:
     MainDlg(QApplication* app,
         const SharedPtr<IValueCollection>& config,
         const std::string& configName,
-        std::shared_ptr<IMultimediaStateReceiver>&& multimediaStateReceiver);
+        std::shared_ptr<IMultimediaStateReceiver>&& multimediaStateReceiver,
+        std::function<bool()> saveConfig);
     ~MainDlg();
+
+    // Stops all services and threads, saves the settings. Idempotent, GUI thread only.
+    // Used by closeEvent, QCoreApplication::aboutToQuit and the destructor.
+    void Shutdown() noexcept;
+
+    // Saves the settings (incl. window geometry), if anything has changed. GUI thread only.
+    void PersistSettings() noexcept;
 
 private:
     void RunScheduler() noexcept;
@@ -70,8 +81,17 @@ private:
     
     void ConfigureDacpBrowser();
     void ConfigureSystemTray();
-    void SendDacpCommand(const std::string& cmd);
+    void SendDacpCommand(const std::string& cmd);       // asynchronous: queued to the DACP command worker
+    void SendDacpCommandSync(const std::string& cmd);   // blocks for up to ~600ms: never call it on the GUI- or keyboard hook-thread
     bool IsRemoteControlAvailable() const;
+    bool IsSystemMediaControlActive() const noexcept;
+
+    // (re-)start of the RAOP service, coalesced and serialized on m_raopWorker
+    void RestartRaopService();
+    void RunRaopServiceRestart() noexcept;
+
+    void StoreWindowGeometry(bool force);
+    void UpdateAlbumArtCache();
 
     void Minimize();
     
@@ -100,9 +120,14 @@ protected:
     void closeEvent(QCloseEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+#else
+    bool nativeEvent(const QByteArray& eventType, void* message, long* result) override;
+#endif
 
-    // Keyboard-Hook implementation
-    void OnKeyPressed(KeyboardHook::Key key) noexcept override;
+    // Keyboard-Hook implementation (called on the keyboard hook thread)
+    bool OnKeyPressed(KeyboardHook::Key key) noexcept override;
 
     // IRtpRequestHandler implementation
     void OnRequest(RtpEndpoint*, std::unique_ptr<RtpPacket>&& packet) override;
@@ -155,7 +180,7 @@ private slots:
     void OnActivateWindow();
     void OnHideWindow();
 
-#if Q_MOC_OUTPUT_REVISION <= 67
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
     void OnSettingTitleInfoView(int state);
 #else
     void OnSettingTitleInfoView(Qt::CheckState state);
@@ -165,24 +190,35 @@ private:
     using ImageQueueItem = std::pair<QByteArray, std::string>;
     using ImageQueueItemPtr = std::unique_ptr<ImageQueueItem>;
     using TimePoint = std::chrono::steady_clock::time_point;
+#ifdef Q_OS_WIN
+    class ToastActivationTarget;
+#endif
 
     QApplication* const                 m_app;
     const SharedPtr<IValueCollection>  	m_config;
     const std::string                   m_strConfigName;
     const SharedPtr<DnsSD>              m_dnsSD;
-    const KeyboardHook::Handle          m_handleKeyboardHook;
+    const std::function<bool()>         m_saveConfig;
+    KeyboardHook::Handle                m_handleKeyboardHook;
     std::mutex                          m_mtx;
     DacpID                              m_currentDacpID;
     std::map<uint64_t, DacpServicePtr>  m_mapDacpService;
     ShairportQT::Condition              m_condDatachange;
     std::list<ImageQueueItemPtr>        m_imageQueue;
     std::atomic_uint64_t                m_timePointShowAlbumArt{ 0 };
-    std::unique_ptr<TimePoint>          m_timePointShowToastMessage;
+    std::atomic_int64_t                 m_timePointShowToastMessage{ 0 };    // steady_clock ticks, 0 = none pending
 #ifdef Q_OS_WIN    
     bool                                m_bUseWinToast{ false };
     std::atomic_uint64_t                m_fileImagePostFix{ 0 };
+    std::shared_ptr<ToastActivationTarget> m_toastActivationTarget;
 #endif
     std::atomic_bool                    m_dialogClosed{ false };
+    bool                                m_shutdownDone{ false };
+    std::atomic_bool                    m_remoteControlAvailable{ false };
+    std::atomic_bool                    m_mediaControlEnabled{ true };
+    std::atomic_bool                    m_raopRestartPending{ false };
+    QByteArray                          m_savedGeometry;
+    QPointer<QTimer>                    m_persistTimer;
     std::atomic_bool                    m_firstShowEvent{ true };
     std::atomic_int                     m_ackShowEvent{ 0 };
     std::atomic_bool                    m_isHidden{ false };
@@ -218,6 +254,8 @@ private:
     QPixmap                             m_pixmapShairport;
     QRect                               m_rectAlbumArt;
     std::unique_ptr<QPixmap>            m_currentAlbumArt;
+    std::vector<unsigned char>          m_logoPng;          // PNG of m_pixmapShairport
+    std::vector<unsigned char>          m_currentArtPng;    // PNG of m_currentAlbumArt (encoded on the GUI thread)
 
     QPointer<QVBoxLayout>               m_albumArtLayout;
 
@@ -260,6 +298,11 @@ private:
     // Multimedia State Receiver
     const std::shared_ptr<IMultimediaStateReceiver> m_multimediaStateReceiver;
     std::atomic_int64_t                 m_currentVolume{ 0 };
+
+    // the thread pools have to be the last members: their destructors join with
+    // jobs, which access the members above
+    ThreadPool                          m_raopWorker;           // RAOP service (re-)starts, DACP browser (1 thread, serialized)
+    ThreadPool                          m_dacpCommandQueue;     // DACP/AirPlay 2 remote commands (1 thread, in order)
     ThreadPool                          m_threadSetVolume;
     ThreadPool                          m_asyncTasks;
 };

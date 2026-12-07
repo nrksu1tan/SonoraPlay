@@ -154,7 +154,7 @@ namespace Localization::Catalan
 			return "Pista anterior"s;
 
 		case StringID::ACCESSIBLE_NEXT_TRACK:
-			return "Pista seguent"s;
+			return "Pista seg\xc3\xbc" "ent"s;
 
 		case StringID::ACCESSIBLE_PLAY:
 			return "Reproduir"s;
@@ -167,6 +167,25 @@ namespace Localization::Catalan
 
 		case StringID::ACCESSIBLE_VOLUME_UP:
 			return "Apujar volum"s;
+
+		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
+#ifdef _WIN32
+			return "Control multim\xc3\xa8" "dia integrat al sistema (SMTC)"s;
+#else
+			return "Control multim\xc3\xa8" "dia integrat al sistema (MPRIS)"s;
+#endif
+
+		case StringID::LABEL_DNS_SD:
+			return "Descobriment de serveis"s;
+
+		case StringID::LABEL_SYSTEM:
+			return "Sistema"s;
+
+		case StringID::LABEL_BONJOUR_IF_AVAILABLE:
+			return "Apple Bonjour, si est\xc3\xa0 disponible"s;
+
+		case StringID::AUTOSTART_FAILED:
+			return "No s'ha pogut canviar la configuraci\xc3\xb3 de l'autoinici."s;
 
 		}
 		return English::GetString(id);

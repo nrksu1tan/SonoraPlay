@@ -2,6 +2,10 @@
 #include <memory>
 #include <string>
 #include <stdexcept>
+#include <mutex>
+#include <thread>
+#include <chrono>
+#include <functional>
 
 #include "MainDlg.h"
 #include "LayerCake.h"
@@ -28,12 +32,26 @@
 //
 #include <QApplication>
 #include <QMessageBox>
+#include <QByteArray>
+#include <QString>
+#include <QFile>
+#include <QDateTime>
+#ifndef _WIN32
+#include <QSaveFile>
+#endif
+
+#ifdef _WIN32
+// DPAPI (CryptProtectData/CryptUnprotectData); windows.h is included "lean and mean" by LayerCake.h
+#include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
+#endif
 
 using namespace std;
 using namespace string_literals;
-    
+using namespace chrono_literals;
+
 static SharedPtr<IValueCollection> LoadConfig();
-static void SaveConfig(const SharedPtr<IValueCollection>& config);
+static bool SaveConfig(const SharedPtr<IValueCollection>& config, bool force = false) noexcept;
 static void InitializeConfig(const SharedPtr<IValueCollection>& config);
 
 static string g_strConfigFileName   = ".ShairportQt_Config.json"s;
@@ -42,11 +60,11 @@ static string g_strConfigFileName   = ".ShairportQt_Config.json"s;
 // .../ShairportQt/.vs/launch.vs.json
 // https://stackoverflow.com/questions/30104520/adding-command-line-arguments-to-project
 //
-int main(int argc, char** argv) 
+int main(int argc, char** argv)
 {
     bool debugLogToFile = false;
     string strConfigName;
-    bool debugLogLevel = 
+    bool debugLogLevel =
 #ifndef NDEBUG
             true;
 #else
@@ -106,7 +124,7 @@ int main(int argc, char** argv)
     try
     {
         // we have to create the app-object here
-        // because QT has to get to know the "main thread"        
+        // because QT has to get to know the "main thread"
         app = make_unique<QApplication>(argc, argv);
 
         // init logger thread-pool
@@ -133,7 +151,7 @@ int main(int argc, char** argv)
         spdlog::set_default_logger(logger);
 
         spdlog::info("Starting ...");
-        
+
         // loading the config
         config = LoadConfig();
 
@@ -154,12 +172,22 @@ int main(int argc, char** argv)
         // initializing the config
         InitializeConfig(config);
 
+        // Persist right away (if anything has changed): on the very first run InitializeConfig() has
+        // just generated the AirPlay identity (HWaddress), which must survive a logoff, a shutdown or a
+        // killed process. Otherwise the receiver would show up as a new device after every boot.
+        SaveConfig(config);
+
         // create MultimediaStateReceiver which integrates the MM-state into the System
         shared_ptr<IMultimediaStateReceiver> multimediaStateReceiver =
             make_shared<MultimediaStateReceiver>(VariantValue::Key("SystemIntegratedMultimediaControl").TryGet<bool>(config).value_or(true));
 
         // create GUI
-        MainDlg mainDialog(app.get(), config, strConfigName, move(multimediaStateReceiver));
+        // (the dialog saves the settings whenever they change, on session end and on shutdown)
+        MainDlg mainDialog(app.get(), config, strConfigName, std::move(multimediaStateReceiver),
+            [&config]() -> bool
+            {
+                return SaveConfig(config);
+            });
 
         // QT best practices:
         // https://de.slideshare.net/slideshow/how-to-make-your-qt-app-look-native/2622616
@@ -168,12 +196,15 @@ int main(int argc, char** argv)
         // enter the main loop (which blocks)
         result = app->exec();
 
+        // make sure everything is down, even if the event loop has been left without closing the dialog
+        mainDialog.Shutdown();
+
         // saving the config
         SaveConfig(config);
 
         spdlog::info("Terminating with result {}", result);
     }
-    catch (bad_alloc)
+    catch (const bad_alloc&)
     {
         spdlog::error("The system is out of memory");
 
@@ -187,7 +218,7 @@ int main(int argc, char** argv)
             msgBox.exec();
         }
     }
-    catch (runtime_error e)
+    catch (const runtime_error& e)
     {
         if (strcmp(e.what(), "main instance notified") != 0)
         {
@@ -226,53 +257,555 @@ int main(int argc, char** argv)
     return result;
 }
 
-static string GetConfigPath()
+//
+// config persistence
+//
+// - the config is written atomically (temporary file + rename), so a crash, a killed process or a
+//   power loss while saving never leaves a truncated/empty config behind
+// - a config which can't be parsed is kept as backup (*.bak) before we start over with the defaults
+// - secrets (AirPlay password, AirPlay 2 identity key) are encrypted with DPAPI on Windows
+//
+namespace
 {
-    return GetHomeDirectoryA() + GetPathDelimiter() + g_strConfigFileName;
+    enum class ReadResult
+    {
+        ok,
+        notFound,
+        failed
+    };
+
+    struct SecretKey
+    {
+        const char* name;           // in-memory key (plain value, as the rest of the app expects it)
+        const char* protectedName;  // persisted key (DPAPI protected, base64)
+        bool        isBlob;         // blob (BlobStream) or string value
+        const char* flagName;       // boolean flag to reset, in case the secret can't be decrypted
+    };
+
+    constexpr SecretKey g_secretKeys[] =
+    {
+        { "Password",       "PasswordProtected",    false,  "HasPassword" },
+        { "AirPlay2Key",    "AirPlay2KeyProtected", true,   nullptr },
+    };
+
+    mutex       g_mtxConfigFile;
+    QByteArray  g_savedConfig;      // state of the last successful save (or of the loaded config)
+    QByteArray  g_failedConfig;     // state of the last failed save (to not flood the log)
+    bool        g_saveDisabled      = false;
+#ifdef _WIN32
+    bool        g_registryCleaned   = false;
+#endif
+
+    // values which only exist at runtime
+    bool IsRuntimeOnlyKey(const string& name) noexcept
+    {
+        return name == "RaopClients" || name == "LanguageManager";
+    }
+}
+
+static QString GetConfigPath()
+{
+#ifdef _WIN32
+    const auto getEnvironmentVariable = [](const wchar_t* name) -> wstring
+    {
+        const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
+
+        if (size == 0)
+        {
+            return {};
+        }
+        wstring value(size, L'\0');
+        const DWORD length = ::GetEnvironmentVariableW(name, value.data(), size);
+
+        if (length == 0 || length >= size)
+        {
+            return {};
+        }
+        value.resize(length);
+        return value;
+    };
+
+    // same location as ever (%HOMEDRIVE%%HOMEPATH%), but Unicode aware
+    wstring home = getEnvironmentVariable(L"HOMEDRIVE") + getEnvironmentVariable(L"HOMEPATH");
+    const DWORD attributes = home.empty() ? INVALID_FILE_ATTRIBUTES : ::GetFileAttributesW(home.c_str());
+
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        const auto userProfile = getEnvironmentVariable(L"USERPROFILE");
+
+        if (!userProfile.empty())
+        {
+            home = userProfile;
+        }
+    }
+    if (!home.empty() && home.back() != L'\\' && home.back() != L'/')
+    {
+        home += L'\\';
+    }
+    return QString::fromStdWString(home) + QString::fromStdString(g_strConfigFileName);
+#else
+    return QString::fromStdString(GetHomeDirectoryA() + GetPathDelimiter() + g_strConfigFileName);
+#endif
+}
+
+#ifdef _WIN32
+
+static bool ProtectData(const vector<uint8_t>& plain, string& protectedBase64)
+{
+    DATA_BLOB in{ static_cast<DWORD>(plain.size()), const_cast<BYTE*>(plain.data()) };
+    DATA_BLOB out{};
+
+    if (!::CryptProtectData(&in, L"AirPlay receiver secret", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+    {
+        spdlog::error("CryptProtectData failed: {}", ::GetLastError());
+        return false;
+    }
+    const ScopeContext freeOut([&out]() {
+        ::LocalFree(out.pbData);
+    });
+    const QByteArray encrypted(reinterpret_cast<const char*>(out.pbData), static_cast<int>(out.cbData));
+    protectedBase64 = encrypted.toBase64().toStdString();
+    return true;
+}
+
+static bool UnprotectData(const string& protectedBase64, vector<uint8_t>& plain)
+{
+    QByteArray encrypted = QByteArray::fromBase64(QByteArray::fromStdString(protectedBase64));
+
+    if (encrypted.isEmpty())
+    {
+        return false;
+    }
+    DATA_BLOB in{ static_cast<DWORD>(encrypted.size()), reinterpret_cast<BYTE*>(encrypted.data()) };
+    DATA_BLOB out{};
+
+    if (!::CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+    {
+        spdlog::error("CryptUnprotectData failed: {}", ::GetLastError());
+        return false;
+    }
+    const ScopeContext freeOut([&out]() {
+        ::SecureZeroMemory(out.pbData, out.cbData);
+        ::LocalFree(out.pbData);
+    });
+    plain.assign(out.pbData, out.pbData + out.cbData);
+    return true;
+}
+
+#endif // _WIN32
+
+static vector<uint8_t> GetSecretBytes(const SharedPtr<IValueCollection>& config, const SecretKey& secret)
+{
+    const VariantValue::Key key(secret.name);
+
+    if (secret.isBlob)
+    {
+        return key.Get<vector<uint8_t>>(config);
+    }
+    const auto value = key.Get<string>(config);
+    return vector<uint8_t>(value.begin(), value.end());
+}
+
+static void SetSecretBytes(const SharedPtr<IValueCollection>& config, const SecretKey& secret, const vector<uint8_t>& plain)
+{
+    const VariantValue::Key key(secret.name);
+
+    if (secret.isBlob)
+    {
+        key.Set(config, MakeShared<BlobStream>(plain.size(), plain.data()));
+    }
+    else
+    {
+        key.Set(config, string(plain.begin(), plain.end()));
+    }
+}
+
+// replaces the protected secrets of the loaded config by their plain values
+static void UnprotectSecrets(const SharedPtr<IValueCollection>& config, bool& needsRewrite)
+{
+    for (const auto& secret : g_secretKeys)
+    {
+        const VariantValue::Key key(secret.name);
+        const VariantValue::Key protectedKey(secret.protectedName);
+        const auto protectedValue = protectedKey.TryGet<string>(config);
+
+        if (protectedValue.has_value())
+        {
+            protectedKey.Remove(config);
+            bool decrypted = false;
+
+#ifdef _WIN32
+            vector<uint8_t> plain;
+
+            if (UnprotectData(protectedValue.value(), plain))
+            {
+                SetSecretBytes(config, secret, plain);
+                ::SecureZeroMemory(plain.data(), plain.size());
+                decrypted = true;
+            }
+#endif
+            if (!decrypted)
+            {
+                // e.g. the config has been copied from another user account or machine
+                spdlog::error("Failed to decrypt \"{}\" from the config - it has to be set again", secret.name);
+                key.Remove(config);
+
+                if (secret.flagName)
+                {
+                    VariantValue::Key(secret.flagName).Set(config, false);
+                }
+                needsRewrite = true;
+            }
+        }
+#ifdef _WIN32
+        else if (key.Has(config) && !GetSecretBytes(config, secret).empty())
+        {
+            // stored in plain text by a previous version -> rewrite it protected
+            spdlog::info("Protecting \"{}\" in the config", secret.name);
+            needsRewrite = true;
+        }
+#endif
+    }
+}
+
+// replaces the plain secrets of the snapshot by their protected values
+static void ProtectSecrets(const SharedPtr<IValueCollection>& snapshot)
+{
+#ifdef _WIN32
+    for (const auto& secret : g_secretKeys)
+    {
+        const VariantValue::Key key(secret.name);
+
+        if (!key.Has(snapshot))
+        {
+            continue;
+        }
+        vector<uint8_t> plain = GetSecretBytes(snapshot, secret);
+
+        if (plain.empty())
+        {
+            // nothing to protect
+            continue;
+        }
+        string protectedValue;
+
+        if (ProtectData(plain, protectedValue))
+        {
+            VariantValue::Key(secret.protectedName).Set(snapshot, protectedValue);
+            key.Remove(snapshot);
+        }
+        else
+        {
+            spdlog::error("Failed to protect \"{}\" - it is stored unprotected", secret.name);
+        }
+        ::SecureZeroMemory(plain.data(), plain.size());
+    }
+#else
+    (void)snapshot;
+#endif
+}
+
+// copy of the persistent part of the config
+static SharedPtr<IValueCollection> CreatePersistentSnapshot(const SharedPtr<IValueCollection>& config)
+{
+    SharedPtr<IValueCollection> snapshot = MakeShared<ValueCollection>();
+    const size_t count = config->Count();
+
+    for (size_t i = 0; i < count; ++i)
+    {
+        Variant key;
+        const Variant value = config->ByIndex(i, &key);
+
+        if (key.vt == VT_EMPTY)
+        {
+            // the collection has shrunk meanwhile
+            break;
+        }
+        const string name = VariantValue::Get<string>(key);
+
+        if (name.empty() || IsRuntimeOnlyKey(name))
+        {
+            continue;
+        }
+
+        if (value.vt == VT_UNKNOWN)
+        {
+            if (!value.punkVal)
+            {
+                continue;
+            }
+            // Deep copy of blobs: other threads read these streams concurrently (e.g. "HWaddress"),
+            // so we must not move their read position while serializing.
+            if (const auto* blob = dynamic_cast<const BlobStream*>(value.punkVal))
+            {
+                VariantValue::Key(name).Set(snapshot, MakeShared<BlobStream>(blob->GetBuffer()));
+                continue;
+            }
+            SharedPtr<IStream> stream;
+            SharedPtr<IValueCollection> collection;
+
+            if (FAILED(value.punkVal->QueryInterface(IID_IStream, (void**)&stream.p)) &&
+                FAILED(value.punkVal->QueryInterface(IID_IValueCollection, (void**)&collection.p)))
+            {
+                // some runtime object, which can't be persisted anyway
+                continue;
+            }
+        }
+        snapshot->Set(VariantValue::Key(name), value);
+    }
+    return snapshot;
+}
+
+static QByteArray SerializeConfig(const SharedPtr<IValueCollection>& config, JsonFormat format)
+{
+    auto configStream = MakeShared<BlobStream>();
+
+    if (!ToJson(config, configStream, format))
+    {
+        throw runtime_error("failed to serialize the config");
+    }
+    const auto buffer = configStream->GetBuffer();
+    return QByteArray(reinterpret_cast<const char*>(buffer.data()), static_cast<int>(buffer.size()));
+}
+
+static SharedPtr<IValueCollection> ParseConfig(const QByteArray& data)
+{
+    if (data.isEmpty())
+    {
+        return {};
+    }
+    auto configStream = MakeShared<BlobStream>(static_cast<size_t>(data.size()), data.constData());
+    auto config = MakeShared<ValueCollection>();
+
+    if (!FromJson(config, configStream))
+    {
+        return {};
+    }
+    return config;
+}
+
+static ReadResult ReadConfigFile(const QString& path, QByteArray& data)
+{
+    QFile file(path);
+
+    if (!file.exists())
+    {
+        return ReadResult::notFound;
+    }
+
+    for (int attempt = 1; ; ++attempt)
+    {
+        if (file.open(QIODevice::ReadOnly))
+        {
+            data = file.readAll();
+            const bool ok = file.error() == QFileDevice::NoError;
+            file.close();
+
+            if (ok)
+            {
+                return ReadResult::ok;
+            }
+        }
+
+        if (attempt >= 5)
+        {
+            spdlog::error("Failed to read config file {}: {}", path.toStdString(), file.errorString().toStdString());
+            return ReadResult::failed;
+        }
+        // e.g. a virus scanner might hold the file for a moment
+        this_thread::sleep_for(100ms);
+    }
+}
+
+// keeps a copy of a config, which we can't use
+static bool BackupConfigFile(const QString& path)
+{
+    QString backupPath = path + QStringLiteral(".bak");
+
+    if (QFile::exists(backupPath))
+    {
+        backupPath = path + QStringLiteral(".") +
+            QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")) + QStringLiteral(".bak");
+    }
+
+    if (QFile::copy(path, backupPath))
+    {
+        spdlog::warn("Kept a backup of the unusable config: {}", backupPath.toStdString());
+        return true;
+    }
+    spdlog::error("Failed to backup the unusable config {} to {}", path.toStdString(), backupPath.toStdString());
+    return false;
+}
+
+static bool WriteConfigFile(const QString& path, const QByteArray& data, bool report)
+{
+#ifdef _WIN32
+    const wstring target = path.toStdWString();
+    const wstring temp = target + L"." + to_wstring(::GetCurrentProcessId()) + L".tmp";
+
+    // the temporary file is "hidden", the renamed config inherits that
+    HANDLE file = ::CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        if (report)
+        {
+            spdlog::error("Failed (error: {}) to create temporary config file {}", ::GetLastError(), path.toStdString());
+        }
+        return false;
+    }
+    DWORD written = 0;
+    const DWORD size = static_cast<DWORD>(data.size());
+    bool ok = ::WriteFile(file, data.constData(), size, &written, nullptr) && written == size;
+
+    // make sure the data is on the disk before we replace the old config
+    ok = ok && ::FlushFileBuffers(file);
+
+    DWORD error = ok ? ERROR_SUCCESS : ::GetLastError();
+    ::CloseHandle(file);
+
+    if (ok)
+    {
+        constexpr DWORD moveFlags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+
+        ok = ::MoveFileExW(temp.c_str(), target.c_str(), moveFlags) != FALSE;
+        error = ok ? ERROR_SUCCESS : ::GetLastError();
+
+        if (!ok && error == ERROR_ACCESS_DENIED)
+        {
+            // a read-only config can't be replaced
+            const DWORD attributes = ::GetFileAttributesW(target.c_str());
+
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) &&
+                ::SetFileAttributesW(target.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY))
+            {
+                ok = ::MoveFileExW(temp.c_str(), target.c_str(), moveFlags) != FALSE;
+                error = ok ? ERROR_SUCCESS : ::GetLastError();
+            }
+        }
+    }
+
+    if (!ok)
+    {
+        ::DeleteFileW(temp.c_str());
+
+        if (report)
+        {
+            spdlog::error("Failed (error: {}) to write config file {}", error, path.toStdString());
+        }
+    }
+    return ok;
+#else
+    QSaveFile file(path);
+
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+    {
+        if (report)
+        {
+            spdlog::error("Failed to write config file {}: {}", path.toStdString(), file.errorString().toStdString());
+        }
+        return false;
+    }
+    return true;
+#endif
+}
+
+static bool WriteConfig(const QByteArray& data, bool report)
+{
+    const QString configPath = GetConfigPath();
+
+    if (WriteConfigFile(configPath, data, report))
+    {
+#ifdef _WIN32
+        if (!g_registryCleaned)
+        {
+            // remove the fallback copy (if any)
+            RemoveValueFromRegistry(HKEY_CURRENT_USER, "config");
+            g_registryCleaned = true;
+        }
+#endif
+        return true;
+    }
+
+#ifdef _WIN32
+    // fallback: store the config in the registry
+    const vector<uint8_t> configData(data.constData(), data.constData() + data.size());
+    const auto configDataHex = EncodeToHex(configData);
+
+    if (!PutValueToRegistry(HKEY_CURRENT_USER, "config", configDataHex.c_str()))
+    {
+        if (report)
+        {
+            spdlog::error("Failed (error: {}) to write config to registry", GetLastError());
+        }
+        return false;
+    }
+    g_registryCleaned = false;
+
+    // the loader prefers the file, so we must get rid of the outdated one
+    ::DeleteFileW(configPath.toStdWString().c_str());
+
+    if (report)
+    {
+        spdlog::info("Succeeded to write config to registry");
+    }
+    return true;
+#else
+    return false;
+#endif
 }
 
 static SharedPtr<IValueCollection> LoadConfig()
 {
-    auto config = MakeShared<ValueCollection>();
-    auto configStream = MakeShared<BlobStream>();
+    const QString configPath = GetConfigPath();
+    spdlog::debug("read config file: {}", configPath.toStdString());
 
-    const auto configPath = GetConfigPath();
-    spdlog::debug("read config file: {}", configPath);
+    SharedPtr<IValueCollection> config;
+    bool needsRewrite = false;
+    QByteArray data;
 
-    if (configStream->FromFile(configPath))
+    switch (ReadConfigFile(configPath, data))
     {
-        if (!FromJson(config, configStream))
+    case ReadResult::ok:
+    {
+        config = ParseConfig(data);
+
+        if (!config.IsValid())
         {
-            spdlog::error("Failed to parse config: {}", Stringify<string>(configStream));
-            assert(false);
+            spdlog::error("Failed to parse config file {} - starting with the default settings", configPath.toStdString());
+
+            // never overwrite a config, which we couldn't backup
+            g_saveDisabled = !BackupConfigFile(configPath);
+            needsRewrite = true;
         }
     }
-    else
-    {
-        const auto error = GetLastError();
+    break;
 
-        if (error != ERROR_FILE_NOT_FOUND)
-        {
-            spdlog::error("Failed to load config: {} from file {}", error, configPath);
-            assert(false);
-        }
+    case ReadResult::failed:
+    {
+        spdlog::error("Failed to load config file {} - starting with the default settings", configPath.toStdString());
+
+        // never overwrite a config, which we couldn't backup
+        g_saveDisabled = !BackupConfigFile(configPath);
+        needsRewrite = true;
+    }
+    break;
+
+    case ReadResult::notFound:
+    {
 #ifdef _WIN32
         string configDataHex;
 
         if (GetValueFromRegistry(HKEY_CURRENT_USER, "config", configDataHex))
         {
-            if (error == ERROR_FILE_NOT_FOUND)
-            {
-                spdlog::error("Config file not found. Load fom registry instead");
-            }
+            spdlog::info("Config file not found. Load from registry instead");
             const auto configData = DecodeFromHex(configDataHex);
 
-            configStream->InitFromMemory(configData.size(), configData.data());
+            config = ParseConfig(QByteArray(reinterpret_cast<const char*>(configData.data()), static_cast<int>(configData.size())));
 
-            if (!FromJson(config, configStream))
+            if (!config.IsValid())
             {
-                spdlog::error("Failed to parse config: {}", Stringify<string>(configStream));
-                assert(false);
+                spdlog::error("Failed to parse config from registry");
             }
             else
             {
@@ -280,68 +813,103 @@ static SharedPtr<IValueCollection> LoadConfig()
             }
         }
 #endif
+        // (re-)create the config file
+        needsRewrite = true;
+    }
+    break;
+    }
+
+    if (g_saveDisabled)
+    {
+        spdlog::error("Settings will not be saved in this session, the existing config file is kept untouched");
+    }
+
+    if (!config.IsValid())
+    {
+        config = MakeShared<ValueCollection>();
+        needsRewrite = true;
+    }
+    UnprotectSecrets(config, needsRewrite);
+
+    if (!needsRewrite)
+    {
+        // baseline for the "anything changed?" check of SaveConfig()
+        try
+        {
+            const lock_guard<mutex> guard(g_mtxConfigFile);
+            g_savedConfig = SerializeConfig(CreatePersistentSnapshot(config), JsonFormat::compact);
+        }
+        catch (const exception& e)
+        {
+            spdlog::error("Failed to serialize the config: {}", e.what());
+        }
     }
     return config;
 }
 
-static void SaveConfig(const SharedPtr<IValueCollection>& config)
+// saves the config, if it has changed since the last save (or if forced)
+static bool SaveConfig(const SharedPtr<IValueCollection>& config, bool force /*= false*/) noexcept
 {
-    auto configStream = MakeShared<BlobStream>();
-
-    if (!ToJson(config, configStream, JsonFormat::humanreadable))
+    try
     {
-        spdlog::error("Failed to create config");
+        if (!config.IsValid() || g_saveDisabled)
+        {
+            return false;
+        }
+        const lock_guard<mutex> guard(g_mtxConfigFile);
+
+        auto snapshot = CreatePersistentSnapshot(config);
+        const QByteArray state = SerializeConfig(snapshot, JsonFormat::compact);
+
+        if (!force && !g_savedConfig.isEmpty() && state == g_savedConfig)
+        {
+            // nothing has changed
+            return true;
+        }
+        ProtectSecrets(snapshot);
+
+        const QByteArray data = SerializeConfig(snapshot, JsonFormat::humanreadable);
+
+        if (WriteConfig(data, state != g_failedConfig))
+        {
+            g_savedConfig = state;
+            g_failedConfig.clear();
+            spdlog::debug("config saved");
+            return true;
+        }
+        g_failedConfig = state;
     }
-    else
+    catch (const exception& e)
     {
-        const auto configPath = GetConfigPath();
-        const auto newConfigfile = configPath + "."s + to_string(CreateRand()) + "_"s + to_string(CreateRand());
-
-        if (!configStream->ToFile(newConfigfile))
-        {
-            spdlog::error("Failed (error: {}) to write new config: {} to file {}", GetLastError(),
-                Stringify<string>(configStream), newConfigfile);
-            DeleteFileA((newConfigfile).c_str());
-#ifdef _WIN32
-            const auto configData = configStream->GetBuffer();
-            const auto configDataHex = EncodeToHex(configData);
-
-            if (!PutValueToRegistry(HKEY_CURRENT_USER, "config", configDataHex.c_str()))
-            {
-                spdlog::error("Failed (error: {}) to write new config: {} to registry", GetLastError(),
-                    Stringify<string>(configStream));
-            }
-            else
-            {
-                DeleteFileA(configPath.c_str());
-                spdlog::info("Succeeded to write new config to registry");
-            }
-#endif
-        }
-        else
-        {
-            if (!DeleteFileA(configPath.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
-            {
-                spdlog::error("Failed (error: {}) to delete old config: {}", GetLastError(), configPath);
-            }
-
-            if (!MoveFileA((newConfigfile).c_str(), configPath.c_str()))
-            {
-                spdlog::error("Failed (error: {}) to rename new config: {} to {}", GetLastError(),
-                    newConfigfile, configPath);
-            }
-#ifdef _WIN32
-            else
-            {
-                RemoveValueFromRegistry(HKEY_CURRENT_USER, "config");
-            }
-            if (!::SetFileAttributesA(configPath.c_str(), FILE_ATTRIBUTE_HIDDEN))
-            {
-                spdlog::error("Failed (error: {}) to set config hidden", GetLastError());
-            }
-#endif
-        }
+        spdlog::error("Failed to save config: {}", e.what());
     }
+    catch (...)
+    {
+        spdlog::error("Failed to save config");
+    }
+    return false;
+}
+
+static string GetHostName()
+{
+#ifdef _WIN32
+    wchar_t hostname[MAX_COMPUTERNAME_LENGTH + 1] = { 0 };
+    DWORD dwHostname = MAX_COMPUTERNAME_LENGTH + 1;
+
+    if (::GetComputerNameW(hostname, &dwHostname) && hostname[0])
+    {
+        return CW2AEX(wstring{ hostname, wcsnlen(hostname, MAX_COMPUTERNAME_LENGTH + 1) });
+    }
+#else
+    char hostname[64] = { 0 };
+    DWORD dwHostname = 64;
+
+    if (GetComputerNameA(hostname, &dwHostname) && hostname[0])
+    {
+        return string{ hostname, strnlen(hostname, sizeof(hostname)) };
+    }
+#endif
+    return {};
 }
 
 static void InitializeConfig(const SharedPtr<IValueCollection>& config)
@@ -382,18 +950,16 @@ static void InitializeConfig(const SharedPtr<IValueCollection>& config)
             hwaddr->Write(&b, 1, nullptr);
         }
         VariantValue::Key("HWaddress").Set(config, hwaddr);
+        spdlog::info("created a new AirPlay identity");
     }
 
     // create AP Name if not available yet
     if (!VariantValue::Key("APname").Has(config) || VariantValue::Key("APname").Get<string>(config).empty())
     {
-        char hostname[64] = { 0 };
-        DWORD dwHostname = 64;
+        string apName = GetHostName();
 
-        if (GetComputerNameA(hostname, &dwHostname) && hostname[0])
+        if (!apName.empty())
         {
-            string apName{ hostname, strlen(hostname) };
-
 #ifdef _WIN32
             string legacyApName;
             GetValueFromRegistry(HKEY_CURRENT_USER, "ApName", legacyApName, "Software\\Shairport4w");

@@ -34,7 +34,7 @@ namespace Localization::English
 			return "Current stream will be interrupted for reconfiguration, sorry!"s;
 
 		case StringID::FAILED_TO_START_DACP_BROWSER:
-			return "The DACP browser could not be startet. Media Control is not available."s;
+			return "The DACP browser could not be started. Media Control is not available."s;
 
 		case StringID::MENU_FILE:
 			return "&File"s;
@@ -182,6 +182,9 @@ namespace Localization::English
 
 		case StringID::ACCESSIBLE_VOLUME_UP:
 			return "Volume up"s;
+
+		case StringID::AUTOSTART_FAILED:
+			return "The autostart setting could not be changed."s;
 
 		}
 		throw runtime_error("undefined string-id");

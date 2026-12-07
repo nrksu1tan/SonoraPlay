@@ -17,6 +17,7 @@ private:
     std::atomic_bool            m_stop{ true };
     std::atomic_bool            m_work{ false };
     std::atomic_bool            m_enabledByConfig;
+    std::atomic_bool            m_active{ false };
     bool                        m_isPlaying{ false };
     bool                        m_isEnabled{ false };
     bool                        m_hasNewTrackInfo{ false };
@@ -40,6 +41,10 @@ public:
     void OnUpdateMMState(bool isEnabled) noexcept override;
     void OnUpdateTrackInfo() noexcept override;
     void OnUpdateVolume(double v) noexcept override;
+
+    // true, while the SystemMediaTransportControls are up and running
+    // (in that case Windows routes the media keys to us via SMTC)
+    bool IsActive() const noexcept;
 
 private:
     void Start() noexcept;

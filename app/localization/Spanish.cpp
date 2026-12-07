@@ -168,6 +168,25 @@ namespace Localization::Spanish
 		case StringID::ACCESSIBLE_VOLUME_UP:
 			return "Subir volumen"s;
 
+		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
+#ifdef _WIN32
+			return "Control multimedia integrado en el sistema (SMTC)"s;
+#else
+			return "Control multimedia integrado en el sistema (MPRIS)"s;
+#endif
+
+		case StringID::LABEL_DNS_SD:
+			return "Descubrimiento de servicios"s;
+
+		case StringID::LABEL_SYSTEM:
+			return "Sistema"s;
+
+		case StringID::LABEL_BONJOUR_IF_AVAILABLE:
+			return "Apple Bonjour, si est\xc3\xa1 disponible"s;
+
+		case StringID::AUTOSTART_FAILED:
+			return "No se ha podido cambiar la configuraci\xc3\xb3n del autoinicio."s;
+
 		}
 		return English::GetString(id);
 	}

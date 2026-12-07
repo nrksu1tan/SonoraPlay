@@ -12,6 +12,12 @@
 #include <QComboBox>
 #include <QUrl>
 #include <QBuffer>
+#include <QFile>
+#include <QCloseEvent>
+#include <QScopeGuard>
+#if QT_CONFIG(sessionmanager)
+#include <QSessionManager>
+#endif
 
 #include "localization/StringIDs.h"
 #include <spdlog/spdlog.h>
@@ -24,6 +30,7 @@
 
 #ifdef Q_OS_WIN
 #include <wintoastlib.h>
+#include "WindowsMultimediaStateReceiver.h"
 #endif
 
 using namespace std;
@@ -31,25 +38,160 @@ using namespace literals;
 
 #ifdef Q_OS_WIN
 using namespace WinToastLib;
+
+// Lets a toast notification (activated on a WinRT thread) safely reach the dialog,
+// even if the toast outlives the dialog.
+class MainDlg::ToastActivationTarget
+{
+public:
+    explicit ToastActivationTarget(MainDlg* dlg) noexcept
+        : m_dlg{ dlg }
+    {
+    }
+
+    void Activate() noexcept
+    {
+        try
+        {
+            const lock_guard<mutex> guard(m_mtx);
+
+            if (m_dlg)
+            {
+                // queued to the GUI thread
+                emit m_dlg->ActivateWindow();
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void Detach() noexcept
+    {
+        try
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            m_dlg = nullptr;
+        }
+        catch (...)
+        {
+        }
+    }
+
+private:
+    mutex       m_mtx;
+    MainDlg*    m_dlg;
+};
 #endif
+
+namespace
+{
+    // GUI thread only (QPixmap)
+    vector<unsigned char> EncodePng(const QPixmap& pixmap)
+    {
+        vector<unsigned char> result;
+
+        if (!pixmap.isNull())
+        {
+            QByteArray array;
+            QBuffer buffer(&array);
+
+            if (buffer.open(QIODevice::WriteOnly) && pixmap.save(&buffer, "PNG", 100))
+            {
+                result.assign(array.constData(), array.constData() + array.size());
+            }
+        }
+        return result;
+    }
+
+#ifdef Q_OS_WIN
+    // autostart entry (Unicode aware, the install path may contain non-ASCII characters)
+    constexpr const wchar_t* autostartKeyPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+    bool IsAutostartEnabled(const wstring& name) noexcept
+    {
+        DWORD size = 0;
+        const LSTATUS status = ::RegGetValueW(HKEY_CURRENT_USER, autostartKeyPath, name.c_str(),
+            RRF_RT_ANY | RRF_NOEXPAND, nullptr, nullptr, &size);
+
+        // more than an empty string
+        return status == ERROR_SUCCESS && size > sizeof(wchar_t);
+    }
+
+    bool EnableAutostart(const wstring& name, const wstring& commandLine) noexcept
+    {
+        const DWORD bytes = static_cast<DWORD>((commandLine.size() + 1) * sizeof(wchar_t));
+        const LSTATUS status = ::RegSetKeyValueW(HKEY_CURRENT_USER, autostartKeyPath, name.c_str(),
+            REG_SZ, commandLine.c_str(), bytes);
+
+        if (status != ERROR_SUCCESS)
+        {
+            spdlog::error("could not add autostart value to registry: {}", status);
+            return false;
+        }
+        return true;
+    }
+
+    bool DisableAutostart(const wstring& name) noexcept
+    {
+        const LSTATUS status = ::RegDeleteKeyValueW(HKEY_CURRENT_USER, autostartKeyPath, name.c_str());
+
+        if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND)
+        {
+            spdlog::error("could not remove autostart value from registry: {}", status);
+            return false;
+        }
+        return true;
+    }
+
+    wstring GetModulePath()
+    {
+        wstring path(MAX_PATH, L'\0');
+
+        for (;;)
+        {
+            const DWORD length = ::GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+
+            if (length == 0)
+            {
+                return {};
+            }
+            if (length < path.size())
+            {
+                path.resize(length);
+                return path;
+            }
+            if (path.size() >= 32768)
+            {
+                return {};
+            }
+            // truncated -> try a larger buffer
+            path.resize(path.size() * 2);
+        }
+    }
+#endif
+}
 
 MainDlg::MainDlg(QApplication* app,
     const SharedPtr<IValueCollection>& config,
     const std::string& configName,
-    shared_ptr<IMultimediaStateReceiver>&& multimediaStateReceiver)
+    shared_ptr<IMultimediaStateReceiver>&& multimediaStateReceiver,
+    std::function<bool()> saveConfig)
     : m_app{ app }
     , m_config{ config }
     , m_strConfigName{ configName }
     , m_dnsSD{ MakeShared<DnsSD>(VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(config).value_or(false)) }
+    , m_saveConfig{ std::move(saveConfig) }
     , m_iconShairportQt{ ":/ShairportQt.ico" }
     , m_iconPlay{ ":/play.png" }
     , m_iconPause{ ":/pause.png" }
-    , m_handleKeyboardHook{ KeyboardHook::Setup(this) }
     , m_multimediaStateReceiver { std::move(multimediaStateReceiver) }
     , m_asyncTasks{ 5, true }
 {
     assert(m_app);
     assert(m_multimediaStateReceiver);
+
+    m_mediaControlEnabled = !VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false);
 
     if (VariantValue::Key("GlobalInstanceHandler").TryGet<bool>(config).value_or(true))
     {
@@ -140,6 +282,7 @@ MainDlg::MainDlg(QApplication* app,
         painter.drawPixmap(m_rectAlbumArt, pm.scaled(m_rectAlbumArt.width(), m_rectAlbumArt.height()));
         painter.end();
         m_pixmapShairport = QPixmap::fromImage(surface);
+        m_logoPng = EncodePng(m_pixmapShairport);
     }
     m_currentVolume = VariantValue::Key("Volume").Get<int64_t>(m_config);
 
@@ -158,6 +301,18 @@ MainDlg::MainDlg(QApplication* app,
     connect(this, &MainDlg::ActivateWindow, this, &MainDlg::OnActivateWindow);
     connect(this, &MainDlg::HideWindow, this, &MainDlg::OnHideWindow);
     connect(this, &MainDlg::Quit, this, &MainDlg::OnQuit);
+
+    // shut down properly, also if the event loop is left without closing the dialog (e.g. at session end)
+    connect(m_app, &QCoreApplication::aboutToQuit, this, [this]() { Shutdown(); });
+
+#if QT_CONFIG(sessionmanager)
+    // Windows session end (logoff, shutdown, restart): we might be killed without any further notice
+    connect(m_app, &QGuiApplication::commitDataRequest, this, [this](QSessionManager&) { PersistSettings(); });
+#endif
+
+#ifdef Q_OS_WIN
+    m_toastActivationTarget = make_shared<ToastActivationTarget>(this);
+#endif
 
     setWindowIcon(QIcon(":/ShairportQt.png"));
     setWindowTitle(tr("Shairport"));
@@ -185,8 +340,9 @@ MainDlg::MainDlg(QApplication* app,
     {
         const auto geometryBlob = std::move(geometry.value());
 
-        const QByteArray geo((const char*)geometryBlob.data(), geometryBlob.size());
+        const QByteArray geo((const char*)geometryBlob.data(), static_cast<int>(geometryBlob.size()));
         restoreGeometry(geo);
+        m_savedGeometry = geo;
     }
 
     if (VariantValue::Key("KeepSticky").TryGet<bool>(m_config).value_or(false))
@@ -195,47 +351,266 @@ MainDlg::MainDlg(QApplication* app,
     }
     ConfigureSystemTray();
 
-    // create a scheduler thread
-    m_scheduler = make_unique<std::thread>([this]() { RunScheduler(); });
+    // save the settings periodically, if they have changed (volume, window geometry, ...):
+    // there is no guarantee that we get the chance to save them on exit (killed process, crash, power loss)
+    m_persistTimer = new QTimer(this);
+    m_persistTimer->setInterval(2000);
+    connect(m_persistTimer, &QTimer::timeout, this, [this]() { PersistSettings(); });
+    m_persistTimer->start();
 
-    // create the main RAOP service asynchronously, finally
-    auto createService = async(launch::async, [this]() -> void
-        {
-            ConfigureDacpBrowser();
+    try
+    {
+        // create a scheduler thread
+        m_scheduler = make_unique<std::thread>([this]() { RunScheduler(); });
 
-            auto raopServer = make_shared<RaopServer>(m_config, m_dnsSD, this);
-
+        // create the main RAOP service asynchronously, finally
+        // (on the same worker as all later restarts, so they never overlap)
+        m_raopRestartPending = true;
+        m_raopWorker.emplace_back([this]() -> void
             {
-                const lock_guard<mutex> guard(m_mtx);
-                raopServer.swap(m_raopServer);
-            }
-        });
-    const lock_guard<mutex> guard(m_mtx);
-    m_listAsyncOperations.emplace_back(std::move(createService));
+                try
+                {
+                    ConfigureDacpBrowser();
+                }
+                catch (const exception& e)
+                {
+                    spdlog::error("failed to configure the DACP browser: {}", e.what());
+                }
+                RunRaopServiceRestart();
+            });
+
+        // the keyboard hook calls back into this object, so we install it last
+        m_handleKeyboardHook = KeyboardHook::Setup(this);
+    }
+    catch (...)
+    {
+        // the destructor won't be called
+        Shutdown();
+        throw;
+    }
 }
 
 MainDlg::~MainDlg()
 {
-    assert(m_dialogClosed);
-    assert(!m_dacpBrowser);
-    assert(!m_raopServer);
-    assert(m_mapDacpService.empty());
+    Shutdown();
+}
 
-    if (m_scheduler)
+// GUI thread only
+void MainDlg::Shutdown() noexcept
+{
+    if (m_shutdownDone)
     {
-        if (m_scheduler->joinable())
+        return;
+    }
+    m_shutdownDone = true;
+
+    spdlog::info("Main Dialog: shutting down");
+
+    // save the settings first: at session end we might be terminated at any time
+    try
+    {
+        StoreWindowGeometry(true);
+    }
+    catch (...)
+    {
+        spdlog::error("failed to save geometry");
+    }
+    PersistSettings();
+
+    if (m_persistTimer)
+    {
+        m_persistTimer->stop();
+    }
+
+    // no more keyboard hook callbacks into this object
+    m_handleKeyboardHook.reset();
+
+#ifdef Q_OS_WIN
+    if (m_toastActivationTarget)
+    {
+        m_toastActivationTarget->Detach();
+    }
+#endif
+
+    if (m_systemTray)
+    {
+        m_systemTray->hide();
+    }
+
+    try
+    {
+        bool remoteControl = false;
         {
-            try
+            const lock_guard<mutex> guard(m_mtx);
+            remoteControl = m_currentDacpID.id != 0;
+        }
+
+        // is Dacp available?
+        if (remoteControl)
+        {
+            // by chance ... try to convince the AirPlay sender
+            // to stop playing via Dacp
+            SendDacpCommandSync("stop"s);
+        }
+    }
+    catch (...)
+    {
+    }
+
+    try
+    {
+        {
+            unique_lock<mutex> sync(m_mtx);
+
+            // notify the scheduler thread and the workers that we're about to close
+            m_dialogClosed = true;
+            m_remoteControlAvailable = false;
+            m_condDatachange.NotifyAndUnlock(sync);
+        }
+
+        // drop pending remote commands, wait for a running RAOP (re-)start
+        // (which doesn't publish a new service anymore, now that m_dialogClosed is set)
+        m_dacpCommandQueue.clear(true);
+        m_raopWorker.clear(true);
+        m_threadSetVolume.clear(true);
+
+        map<uint64_t, DacpServicePtr> mapDacpService;
+        DnsHandlePtr dacpBrowser;
+        shared_ptr<RaopServer> raopServer;
+        unique_ptr<std::thread> scheduler;
+
+        {
+            const lock_guard<mutex> guard(m_mtx);
+
+            // swap all objects which we want to shutdown
+            raopServer.swap(m_raopServer);
+            mapDacpService.swap(m_mapDacpService);
+            dacpBrowser.swap(m_dacpBrowser);
+            scheduler.swap(m_scheduler);
+        }
+
+        if (scheduler)
+        {
+            if (scheduler->joinable())
             {
-                m_scheduler->join();
+                try
+                {
+                    scheduler->join();
+                }
+                catch (...)
+                {
+                    assert(false);
+                }
             }
-            catch (...)
+            scheduler.reset();
+        }
+
+        // terminate the RAOP service synchronously (unpublishes the AirPlay service)
+        raopServer.reset();
+
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            m_imageQueue.clear();
+            m_timePointShowAlbumArt = 0;
+        }
+
+        // shutdown DACP browser
+        dacpBrowser.reset();
+
+        // remove all collected DACP infos
+        mapDacpService.clear();
+    }
+    catch (const exception& e)
+    {
+        spdlog::error("failed to shut down the services: {}", e.what());
+    }
+    catch (...)
+    {
+        spdlog::error("failed to shut down the services");
+    }
+
+    // cleanup MultimediaStateReceiver
+    m_multimediaStateReceiver->Cleanup();
+
+    try
+    {
+        // wait for the remaining asynchronous operations
+        list<future<void>> asyncOperations;
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            asyncOperations.swap(m_listAsyncOperations);
+        }
+        asyncOperations.clear();
+    }
+    catch (...)
+    {
+    }
+
+    try
+    {
+        m_instanceEndpoint.reset();
+
+        if (m_instance && m_instance->isAttached())
+        {
+            if (!m_instance->detach())
             {
-                assert(false);
+                throw runtime_error("detach returned 'false'");
+            }
+            else
+            {
+                spdlog::debug("successfully detached from instance memory");
             }
         }
-        m_scheduler.reset();
     }
+    catch (const exception& e)
+    {
+        spdlog::error("failed to detach from instance memory: {}", e.what());
+    }
+
+    // anything changed meanwhile (e.g. the volume)?
+    PersistSettings();
+}
+
+// GUI thread only
+void MainDlg::PersistSettings() noexcept
+{
+    try
+    {
+        StoreWindowGeometry(false);
+
+        if (m_saveConfig)
+        {
+            m_saveConfig();
+        }
+    }
+    catch (const exception& e)
+    {
+        spdlog::error("failed to save the settings: {}", e.what());
+    }
+    catch (...)
+    {
+        spdlog::error("failed to save the settings");
+    }
+}
+
+// GUI thread only
+void MainDlg::StoreWindowGeometry(bool force)
+{
+    // the geometry of a hidden or minimized window isn't meaningful (unless we're closing)
+    if (!force && (!isVisible() || isMinimized()))
+    {
+        return;
+    }
+    const QByteArray geometry = saveGeometry();
+
+    if (geometry.isEmpty() || geometry == m_savedGeometry)
+    {
+        return;
+    }
+    m_savedGeometry = geometry;
+
+    const auto blob = MakeShared<BlobStream>(static_cast<size_t>(geometry.size()), geometry.constData());
+    VariantValue::Key("WindowGeometry").Set(m_config, blob);
 }
 
 // scheduler thread runs here
@@ -414,17 +789,14 @@ void MainDlg::RunScheduler() noexcept
                 }
 
                 // any toast message pending?
-                if (m_timePointShowToastMessage)
+                int64_t toastDue = m_timePointShowToastMessage.load();
+
+                if (toastDue != 0 && chrono::steady_clock::now().time_since_epoch().count() >= toastDue)
                 {
-                    const auto tp = std::chrono::steady_clock::now();
-
-                    unique_lock<recursive_mutex> syncTitleInfo(m_mtxTitleInfo);
-
-                    if (m_timePointShowToastMessage && tp >= *m_timePointShowToastMessage)
+                    // reset the timer (unless it has been re-armed meanwhile)
+                    if (m_timePointShowToastMessage.compare_exchange_strong(toastDue, 0))
                     {
-                        m_timePointShowToastMessage.reset();
-                        syncTitleInfo.unlock();
-                        ShowToastMessage();
+                        emit ShowToastMessage();
                     }
                 }
 
@@ -444,6 +816,10 @@ void MainDlg::RunScheduler() noexcept
     catch (const exception& e)
     {
         spdlog::error("unexpected exception in RunScheduler: {}", e.what());
+    }
+    catch (...)
+    {
+        spdlog::error("unexpected exception in RunScheduler");
     }
 }
 
@@ -563,7 +939,7 @@ void MainDlg::WidgetCreateTitleInfoGroup()
 
         // checkbox and cover image
         m_checkboxEnabledTitleInfo = new QCheckBox(GetString(StringID::LABEL_TITLE_INFO));
-#if Q_MOC_OUTPUT_REVISION <= 67
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
         connect(m_checkboxEnabledTitleInfo, &QCheckBox::stateChanged, this, &MainDlg::OnSettingTitleInfoView);
 #else
         connect(m_checkboxEnabledTitleInfo, &QCheckBox::checkStateChanged, this, &MainDlg::OnSettingTitleInfoView);
@@ -841,6 +1217,7 @@ void MainDlg::ConfigureSystemTray()
                         const bool trayTrackInfo = !VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false);
                         VariantValue::Key("TrayTrackInfo").Set(m_config, trayTrackInfo);
                         m_systemTray->contextMenu()->actions().at(1)->setChecked(trayTrackInfo);
+                        PersistSettings();
                     });
                 trayIconMenu->actions().at(1)->setCheckable(true);
                 trayIconMenu->actions().at(1)->setChecked(VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false));
@@ -899,22 +1276,34 @@ void MainDlg::ConfigureSystemTray()
     }
 }
 
+// runs on m_raopWorker (serialized with the RAOP service (re-)starts)
 void MainDlg::ConfigureDacpBrowser()
 {
      // enable/disable DACP browser according to config
     const bool enabled = !VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false);
 
     DnsHandlePtr dacpBrowser;
+    bool hasBrowser = false;
 
-    if (enabled && !m_dacpBrowser)
+    {
+        const lock_guard<mutex> guard(m_mtx);
+
+        if (m_dialogClosed)
+        {
+            return;
+        }
+        hasBrowser = static_cast<bool>(m_dacpBrowser);
+    }
+
+    if (enabled && !hasBrowser)
     {
         dacpBrowser = m_dnsSD->BrowseForService("_dacp._tcp", this);
 
         if (!dacpBrowser->Succeeded())
         {
-            spdlog::error("Main Dialog: failed to start DACP Browser with code: ", dacpBrowser->ErrorCode());
+            spdlog::error("Main Dialog: failed to start DACP Browser with code: {}", dacpBrowser->ErrorCode());
 
-            if (!m_isHidden)
+            if (!m_isHidden && !m_dialogClosed)
             {
                 emit ShowMessage(StringID::FAILED_TO_START_DACP_BROWSER);
             }
@@ -924,10 +1313,15 @@ void MainDlg::ConfigureDacpBrowser()
             spdlog::info("Main Dialog: succeeded to start DACP Browser");
 
             const lock_guard<mutex> guard(m_mtx);
-            dacpBrowser.swap(m_dacpBrowser);
+
+            if (!m_dialogClosed)
+            {
+                dacpBrowser.swap(m_dacpBrowser);
+            }
         }
+        // (a browser which wasn't taken over is stopped when leaving)
     }
-    else if (!enabled && m_dacpBrowser)
+    else if (!enabled && hasBrowser)
     {
         map<uint64_t, DacpServicePtr> mapDacpService;
 
@@ -940,7 +1334,10 @@ void MainDlg::ConfigureDacpBrowser()
         mapDacpService.clear();
         spdlog::info("Main Dialog: stopped DACP Browser");
 
-        OnUpdateMMState();
+        if (!m_dialogClosed)
+        {
+            emit UpdateMMState();
+        }
     }
 }
 
@@ -954,10 +1351,33 @@ std::string MainDlg::GetAutoStartConfig() const
     return "ShairportQt"s + m_strConfigName;
 }
 
+// Queues a remote command: returns immediately, the commands are sent in order on m_dacpCommandQueue.
+// (May be called on any thread, e.g. the keyboard hook thread or a SMTC event thread.)
+void MainDlg::SendDacpCommand(const string& cmd)
+{
+    if (m_dialogClosed)
+    {
+        return;
+    }
+
+    // don't let the commands pile up, if the sender doesn't respond
+    if (m_dacpCommandQueue.size() >= 8)
+    {
+        spdlog::debug("Main Dialog: dropping remote command {}, too many pending commands", cmd);
+        return;
+    }
+    m_dacpCommandQueue.emplace_back([this, cmd]() -> void
+        {
+            SendDacpCommandSync(cmd);
+        });
+}
+
 //
 // https://openairplay.github.io/airplay-spec/audio/remote_control.html
 //
-void MainDlg::SendDacpCommand(const string& cmd)
+// Blocks for up to ~600ms: never call this on the GUI thread or the keyboard hook thread.
+//
+void MainDlg::SendDacpCommandSync(const string& cmd)
 {
     unique_lock<mutex> sync(m_mtx);
 
@@ -1075,7 +1495,7 @@ void MainDlg::SendDacpCommand(const string& cmd)
                                 }
                                 catch (const exception& e)
                                 {
-                                    spdlog::error("failed to emit UpdateMMState: ", e.what());
+                                    spdlog::error("failed to emit UpdateMMState: {}", e.what());
                                 }
                             }
                         }
@@ -1121,7 +1541,7 @@ void MainDlg::OnCreateRaopService(bool success) noexcept
     }
     catch (const exception& e)
     {
-        spdlog::error("failed show status: ", e.what());
+        spdlog::error("failed show status: {}", e.what());
     }
 }
 
@@ -1158,7 +1578,7 @@ void MainDlg::OnSetCurrentImage(const char* data, size_t dataLen, string&& image
         }
         else
         {
-#if Q_MOC_OUTPUT_REVISION <= 67
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
             item = make_unique<ImageQueueItem>(QByteArray{ data, (int)(dataLen) }, std::move(imageType));
 #else
             item = make_unique<ImageQueueItem>(QByteArray{ data, (qsizetype)(dataLen) }, std::move(imageType));
@@ -1210,7 +1630,7 @@ void MainDlg::OnSetCurrentDacpID(DacpID&& dacpID) noexcept
         }
         catch (const exception& e)
         {
-            spdlog::error("failed to emit UpdateMMState: ", e.what());
+            spdlog::error("failed to emit UpdateMMState: {}", e.what());
         }
     }
 }
@@ -1283,7 +1703,7 @@ void MainDlg::OnDNSServiceBrowseReply(
                             }
                             catch (const exception& e)
                             {
-                                spdlog::error("failed to emit UpdateMMState: ", e.what());
+                                spdlog::error("failed to emit UpdateMMState: {}", e.what());
                             }
                         }
                     }
@@ -1320,7 +1740,7 @@ void MainDlg::OnDNSServiceBrowseReply(
                                 }
                                 catch (const exception& e)
                                 {
-                                    spdlog::error("failed to emit UpdateMMState: ", e.what());
+                                    spdlog::error("failed to emit UpdateMMState: {}", e.what());
                                 }
                             }
                         }
@@ -1345,56 +1765,109 @@ void MainDlg::OnShowMessage(int text)
 {
     if (text == StringID::RECONFIG_RAOP_SERVICE)
     {
-        bool serviceWasStreaming = false;
-
-        {
-            // disable the RAOP service, so that no new clients can connect
-            // while we're restarting the RAOP service
-            shared_ptr<RaopServer> raopServer;
-            {
-                const lock_guard<mutex> guard(m_mtx);
-                raopServer = m_raopServer;
-            }
-            serviceWasStreaming = raopServer && raopServer->EnableServer(false);
-        }
-        if (serviceWasStreaming)
-        {
-            // inform the user that the current playing stream will be interrupted
-            ShowMessageBox(m_config, text, this);
-        }
-        spdlog::info("restarting the RAOP service...");
-
-        // restart the service
-        auto asyncRestartService = async(launch::async, [this]() -> void
-            {
-                shared_ptr<RaopServer> raopServer;
-
-                {
-                    const lock_guard<mutex> guard(m_mtx);
-                    raopServer.swap(m_raopServer);
-                }
-                // terminate the old service
-                raopServer.reset();
-
-                // now, we can safely change the DnsSD method
-                m_dnsSD->SetForceNative(VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(m_config).value_or(false));
-
-                // start new service with the changed config
-                raopServer = make_shared<RaopServer>(m_config, m_dnsSD, this);
-
-                {
-                    const lock_guard<mutex> guard(m_mtx);
-                    raopServer.swap(m_raopServer);
-                }
-            });
-
-        const lock_guard<mutex> guard(m_mtx);
-        m_listAsyncOperations.emplace_back(std::move(asyncRestartService));
+        RestartRaopService();
     }
     else
     {
         spdlog::debug("Main Dialog: showing MessageBox: {}", GetLanguageManager(m_config)->GetString(text));
         ShowMessageBox(m_config, text, this);
+    }
+}
+
+// GUI thread: requests a restart of the RAOP service with the current config
+void MainDlg::RestartRaopService()
+{
+    if (m_dialogClosed)
+    {
+        return;
+    }
+    bool serviceWasStreaming = false;
+
+    {
+        // disable the RAOP service, so that no new clients can connect
+        // while we're restarting the RAOP service
+        shared_ptr<RaopServer> raopServer;
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            raopServer = m_raopServer;
+        }
+        serviceWasStreaming = raopServer && raopServer->EnableServer(false);
+    }
+    if (serviceWasStreaming)
+    {
+        // inform the user that the current playing stream will be interrupted
+        ShowMessageBox(m_config, StringID::RECONFIG_RAOP_SERVICE, this);
+
+        if (m_dialogClosed)
+        {
+            // the app has been closed while the message box was open
+            return;
+        }
+    }
+    spdlog::info("restarting the RAOP service...");
+
+    // Coalesce the requests: a restart, which hasn't begun yet, picks up the current config anyway.
+    // The restarts run on a single worker, so two services never publish the same name at once.
+    if (!m_raopRestartPending.exchange(true))
+    {
+        m_raopWorker.emplace_back([this]() -> void
+            {
+                RunRaopServiceRestart();
+            });
+    }
+}
+
+// runs on m_raopWorker
+void MainDlg::RunRaopServiceRestart() noexcept
+{
+    try
+    {
+        // requests from now on need another run
+        m_raopRestartPending = false;
+
+        shared_ptr<RaopServer> raopServer;
+
+        {
+            const lock_guard<mutex> guard(m_mtx);
+
+            if (m_dialogClosed)
+            {
+                return;
+            }
+            raopServer.swap(m_raopServer);
+        }
+        // terminate the old service (unpublishes it)
+        raopServer.reset();
+
+        if (m_dialogClosed)
+        {
+            return;
+        }
+
+        // now, we can safely change the DnsSD method
+        m_dnsSD->SetForceNative(VariantValue::Key("ForceNativeDnsSD").TryGet<bool>(m_config).value_or(false));
+
+        // start new service with the current config
+        raopServer = make_shared<RaopServer>(m_config, m_dnsSD, this);
+
+        {
+            const lock_guard<mutex> guard(m_mtx);
+
+            if (!m_dialogClosed)
+            {
+                raopServer.swap(m_raopServer);
+            }
+        }
+        // if we've been closed meanwhile, the new service is terminated right here
+        raopServer.reset();
+    }
+    catch (const exception& e)
+    {
+        spdlog::error("failed to (re-)start the RAOP service: {}", e.what());
+    }
+    catch (...)
+    {
+        spdlog::error("failed to (re-)start the RAOP service");
     }
 }
 
@@ -1406,14 +1879,26 @@ bool MainDlg::IsRemoteControlAvailable() const
         (m_currentDacpID.airPlay2 || m_mapDacpService.find(m_currentDacpID.id) != m_mapDacpService.end());
 }
 
+// true, if Windows routes the media keys to us via the SystemMediaTransportControls
+bool MainDlg::IsSystemMediaControlActive() const noexcept
+{
+#ifdef Q_OS_WIN
+    const auto* receiver = dynamic_cast<const MultimediaStateReceiver*>(m_multimediaStateReceiver.get());
+    return receiver && receiver->IsActive();
+#else
+    return false;
+#endif
+}
+
 void MainDlg::OnUpdateMMState()
 {
     unique_lock<mutex> sync(m_mtx);
 
-    const bool enabled = IsRemoteControlAvailable();
-    
+    const bool enabled = IsRemoteControlAvailable() && !m_dialogClosed;
+    m_remoteControlAvailable = enabled;
+
     sync.unlock();
-    
+
     spdlog::debug("OnUpdateMMState {}", enabled);
 
     m_buttonPreviousTrack->setEnabled(enabled);
@@ -1432,7 +1917,8 @@ void MainDlg::OnPlayState(bool isPlaying)
     const bool wasPlaying = m_isPlaying;
     m_isPlaying = isPlaying;
 
-    const bool enabled = IsRemoteControlAvailable();
+    const bool enabled = IsRemoteControlAvailable() && !m_dialogClosed;
+    m_remoteControlAvailable = enabled;
 
     sync.unlock();
 
@@ -1494,7 +1980,7 @@ void MainDlg::OnUpdateTray()
                 if (m_isHidden)
                 {
                     // wait 1000ms to be sure the album art has arrived as well
-                    m_timePointShowToastMessage = make_unique<TimePoint>(chrono::steady_clock::now() + 1000ms);
+                    m_timePointShowToastMessage = (chrono::steady_clock::now() + 1000ms).time_since_epoch().count();
                 }
                 if (m_systemTray && QSystemTrayIcon::supportsMessages() && VariantValue::Key("TrayTrackInfo").TryGet<bool>(m_config).value_or(false))
                 {
@@ -1513,9 +1999,12 @@ void MainDlg::OnUpdateTray()
         {
             m_strCurrentTrackInTray.clear();
             m_strCurrentArtistInTray.clear();
-            m_timePointShowToastMessage.reset();
+            m_timePointShowToastMessage = 0;
 
-            m_systemTray->setToolTip(tr("ShairportQt"));
+            if (m_systemTray)
+            {
+                m_systemTray->setToolTip(tr("ShairportQt"));
+            }
         }
     }
     m_multimediaStateReceiver->OnUpdateTrackInfo();
@@ -1532,7 +2021,7 @@ void MainDlg::OnShowToastMessage()
         // show toast, if ...
         //    - there is information to show
         //    - no new information is pending
-        if ((!m_strCurrentArtistInTray.isEmpty() || !m_strCurrentTrackInTray.isEmpty()) && !m_timePointShowToastMessage)
+        if ((!m_strCurrentArtistInTray.isEmpty() || !m_strCurrentTrackInTray.isEmpty()) && m_timePointShowToastMessage.load() == 0)
         {
             QIcon ico;
 
@@ -1547,56 +2036,60 @@ void MainDlg::OnShowToastMessage()
 #ifdef Q_OS_WIN
             if (m_bUseWinToast)
             {
+                // Note: the handler is owned by WinToast and may outlive this dialog,
+                // its callbacks are invoked on a WinRT thread.
                 class WinToastHandler
                     : public IWinToastHandler
                 {
                 private:
-                    string m_pathImageFile;
-                    bool& m_bUseWinToast;
-                    
-                public:
-                    WinToastHandler(const unique_ptr<QPixmap>& albumArt, 
-                        atomic_uint64_t& fileImagePostFix, bool& bUseWinToast)
-                        : m_bUseWinToast{ bUseWinToast }
-                    {
-                        if (albumArt)
-                        {
-                            char buf[MAX_PATH + 1]{};
-                            const auto count = GetTempPathA(MAX_PATH + 1, buf);
+                    wstring m_pathImageFile;
+                    const shared_ptr<ToastActivationTarget> m_target;
 
-                            if (count > 0)
+                public:
+                    WinToastHandler(const vector<unsigned char>& imagePng, uint64_t imagePostFix,
+                        shared_ptr<ToastActivationTarget> target)
+                        : m_target{ std::move(target) }
+                    {
+                        if (!imagePng.empty())
+                        {
+                            // Unicode aware: the temp path contains the user name
+                            wchar_t buf[MAX_PATH + 1]{};
+                            const DWORD count = ::GetTempPathW(MAX_PATH + 1, buf);
+
+                            if (count > 0 && count <= MAX_PATH)
                             {
                                 try
                                 {
-                                    m_pathImageFile = buf;
-                                    m_pathImageFile += ("ShairportQt_TempAlbumArt_"s +
-                                            to_string(++fileImagePostFix) +
-                                            ".png"s);
-                                    DeleteFileA(m_pathImageFile.c_str());
+                                    m_pathImageFile.assign(buf, count);
+                                    m_pathImageFile += L"ShairportQt_TempAlbumArt_" + to_wstring(imagePostFix) + L".png";
 
-                                    if (!albumArt->save(QString::fromStdString(m_pathImageFile), "PNG", 100))
+                                    QFile file(QString::fromStdWString(m_pathImageFile));
+                                    const auto size = static_cast<qint64>(imagePng.size());
+
+                                    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+                                        file.write(reinterpret_cast<const char*>(imagePng.data()), size) != size)
                                     {
                                         throw runtime_error("can not save image to file");
                                     }
                                 }
                                 catch(...)
                                 {
+                                    if (!m_pathImageFile.empty())
+                                    {
+                                        ::DeleteFileW(m_pathImageFile.c_str());
+                                    }
                                     m_pathImageFile.clear();
                                 }
                             }
                         }
                     }
-                    
+
                     ~WinToastHandler()
                     {
+                        // (no logging: we might get destroyed after the logger during process exit)
                         if (!m_pathImageFile.empty())
                         {
-                            if (!DeleteFileA(m_pathImageFile.c_str()))
-                            {
-                                m_bUseWinToast = false;
-                                spdlog::error("failed to delete temporary image file: {} because {}",
-                                    m_pathImageFile, GetLastError());
-                            }
+                            ::DeleteFileW(m_pathImageFile.c_str());
                         }
                     }
 
@@ -1605,42 +2098,56 @@ void MainDlg::OnShowToastMessage()
                         return !m_pathImageFile.empty();
                     }
 
-                    const string& GetImagePath() const noexcept
+                    const wstring& GetImagePath() const noexcept
                     {
                         return m_pathImageFile;
                     }
 
                 protected:
-                    // WinToast Events implementation (unused)
+                    // WinToast Events implementation
                     void toastActivated() const override
                     {
+                        // a click on the toast brings up the main window
+                        Activate();
                     }
 
                     void toastActivated(int) const override
                     {
+                        Activate();
                     }
-                    
+
                     void toastActivated(std::wstring) const override
                     {
+                        Activate();
                     }
-                    
+
                     void toastDismissed(WinToastDismissalReason) const override
                     {
                     }
-                    
+
                     void toastFailed() const override
                     {
                     }
+
+                private:
+                    void Activate() const noexcept
+                    {
+                        if (m_target)
+                        {
+                            m_target->Activate();
+                        }
+                    }
                 };
 
-                auto handler = make_unique<WinToastHandler>(m_currentAlbumArt, m_fileImagePostFix, m_bUseWinToast);
+                auto handler = make_unique<WinToastHandler>(m_currentAlbumArt ? m_currentArtPng : vector<unsigned char>{},
+                    ++m_fileImagePostFix, m_toastActivationTarget);
 
-                WinToastTemplate toastMessage = WinToastTemplate(handler->HasImage() ? 
+                WinToastTemplate toastMessage = WinToastTemplate(handler->HasImage() ?
                     WinToastTemplate::ImageAndText02 : WinToastTemplate::Text02);
-                
+
                 if (handler->HasImage())
                 {
-                    toastMessage.setImagePath(CA2WEX(handler->GetImagePath()));
+                    toastMessage.setImagePath(handler->GetImagePath());
                 }
                 toastMessage.setTextField(m_strCurrentArtistInTray.toStdWString(), WinToastTemplate::FirstLine);
                 toastMessage.setTextField(m_strCurrentTrackInTray.toStdWString(), WinToastTemplate::SecondLine);
@@ -1666,7 +2173,7 @@ void MainDlg::OnShowToastMessage()
 }
 
 // Widget slot: state of CheckBox "Title Info" changed
-#if Q_MOC_OUTPUT_REVISION <= 67
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
 void MainDlg::OnSettingTitleInfoView(int state)
 #else
 void MainDlg::OnSettingTitleInfoView(Qt::CheckState state)
@@ -1690,7 +2197,7 @@ void MainDlg::OnSettingTitleInfoView(Qt::CheckState state)
             if (raopServer && !raopServer->m_metaInfo)
             {
                 raopServer.reset();
-                OnShowMessage(StringID::RECONFIG_RAOP_SERVICE);
+                RestartRaopService();
             }
         }
         WidgetCreateTitleInfoGroup();
@@ -1706,10 +2213,25 @@ void MainDlg::OnShowAdArt()
         if (m_imageAlbumArt)
         {
             m_imageAlbumArt->setPixmap(m_pixmapShairport);
-            m_currentAlbumArt.reset();
         }
+        m_currentAlbumArt.reset();
+        UpdateAlbumArtCache();
     }
     m_multimediaStateReceiver->OnUpdateTrackInfo();
+}
+
+// GUI thread, m_mtxTitleInfo must be held:
+// encode the album art for GetTrackInfo, which is called on other threads (QPixmap is GUI thread only)
+void MainDlg::UpdateAlbumArtCache()
+{
+    if (m_currentAlbumArt)
+    {
+        m_currentArtPng = EncodePng(*m_currentAlbumArt);
+    }
+    else
+    {
+        m_currentArtPng.clear();
+    }
 }
 
 // Widget slot: show album art
@@ -1743,27 +2265,27 @@ void MainDlg::OnAlbumArt()
             if (m_imageAlbumArt)
             {
                 m_imageAlbumArt->setPixmap(m_pixmapShairport);
-                m_currentAlbumArt.reset();
             }
+            m_currentAlbumArt.reset();
+            UpdateAlbumArtCache();
         }
         else
         {
-            if (!m_currentAlbumArt)
-            {
-                m_currentAlbumArt = make_unique<QPixmap>();
-            }
+            QPixmap albumArt;
 
-            if (m_currentAlbumArt->loadFromData(item->first, item->second.c_str()))
+            if (albumArt.loadFromData(item->first, item->second.c_str()))
             {
                 {
                     QImage surface(tr(":/ArtShadow.png"));
                     QPainter painter(&surface);
 
-                    painter.drawPixmap(m_rectAlbumArt, m_currentAlbumArt->scaled(m_rectAlbumArt.width(), m_rectAlbumArt.height()));
+                    painter.drawPixmap(m_rectAlbumArt, albumArt.scaled(m_rectAlbumArt.width(), m_rectAlbumArt.height()));
                     painter.end();
 
-                    *m_currentAlbumArt = QPixmap::fromImage(surface);
+                    m_currentAlbumArt = make_unique<QPixmap>(QPixmap::fromImage(surface));
                 }
+                UpdateAlbumArtCache();
+
                 if (m_imageAlbumArt)
                 {
                     m_imageAlbumArt->setPixmap(*m_currentAlbumArt);
@@ -1894,7 +2416,6 @@ void MainDlg::OnQuit()
         m_systemTray->hide();
     }
     m_app->setQuitOnLastWindowClosed(true);
-    SIGNAL(m_app->aboutToQuit());
     close();
     m_app->quit();
 }
@@ -1909,109 +2430,34 @@ void MainDlg::closeEvent(QCloseEvent* event)
             QApplication::restoreOverrideCursor();
             });
 
-        // is Dacp available?
-        if (m_currentDacpID.id)
-        {
-            // by chance ... try to convince the AirPlay sender
-            // to stop playing via Dacp
-            SendDacpCommand("stop"s);
-        }
-
-        if (m_systemTray)
-        {
-            m_systemTray->hide();
-        }
-        map<uint64_t, DacpServicePtr> mapDacpService;
-        DnsHandlePtr dacpBrowser;
-        shared_ptr<RaopServer> raopServer;
-        unique_ptr<std::thread> scheduler;
-
-        {
-            unique_lock<mutex> sync(m_mtx);
-
-            // swap all objects which we want to shutdown
-            raopServer.swap(m_raopServer);
-            mapDacpService.swap(m_mapDacpService);
-            dacpBrowser.swap(m_dacpBrowser);
-            scheduler.swap(m_scheduler);
-
-            // notify the scheduler thread that we're about to close
-            m_dialogClosed = true;
-            m_condDatachange.NotifyAndUnlock(sync);
-        }
-
-        if (scheduler)
-        {
-            if (scheduler->joinable())
-            {
-                try
-                {
-                    scheduler->join();
-                }
-                catch (...)
-                {
-                    assert(false);
-                }
-            }
-            scheduler.reset();
-        }
-    
-        // terminate the RAOP serivce synchronously during "close event"
-        raopServer.reset();
-
-        {
-            const lock_guard<mutex> guard(m_mtx);
-            m_imageQueue.clear();
-            m_timePointShowAlbumArt = 0;
-        }
-
-        // shutdown DACP browser
-        dacpBrowser.reset();
-
-        // remove all collected DACP infos
-        mapDacpService.clear();
-
-        // cleanup MultimediaStateReceiver
-        m_multimediaStateReceiver->Cleanup();
-        m_threadSetVolume.clear();
-
-        try
-        {
-            m_instanceEndpoint.reset();
-
-            if (m_instance && m_instance->isAttached())
-            {
-                if (!m_instance->detach())
-                {
-                    throw runtime_error("detach returned 'false'");
-                }
-                else
-                {
-                    spdlog::debug("successfully detached from instance memory");
-                }
-            }
-        }
-        catch (const exception& e)
-        {
-            spdlog::error("failed to detach from instance memory: {}", e.what());
-        }
-
-        try
-        {
-            const QByteArray geometry = saveGeometry();
-
-            if (!geometry.isEmpty())
-            {
-                const auto blob = MakeShared<BlobStream>(geometry.size(), geometry.data());
-                VariantValue::Key("WindowGeometry").Set(m_config, blob);
-            }
-        }
-        catch (...)
-        {
-            spdlog::error("failed to save geometry");
-        }
+        Shutdown();
     }
     QWidget::closeEvent(event);
+}
+
+// Widget override: native (Windows) messages
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool MainDlg::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
+#else
+bool MainDlg::nativeEvent(const QByteArray& eventType, void* message, long* result)
+#endif
+{
+#ifdef Q_OS_WIN
+    if (message && eventType == "windows_generic_MSG")
+    {
+        const MSG* msg = static_cast<const MSG*>(message);
+
+        if (msg->message == WM_QUERYENDSESSION || (msg->message == WM_ENDSESSION && msg->wParam))
+        {
+            // Windows ends the session (logoff, shutdown, restart, update):
+            // the process may be terminated without any further notice
+            spdlog::info("session end: saving the settings");
+            PersistSettings();
+        }
+    }
+#endif
+    // let Qt handle the message as well
+    return QWidget::nativeEvent(eventType, message, result);
 }
 
 // Widget override: Window shows up
@@ -2139,47 +2585,72 @@ void MainDlg::OnRequest(RtpEndpoint*, std::unique_ptr<RtpPacket>&& packet)
 }
 
 // Keyboard-Hook implementation
-void MainDlg::OnKeyPressed(KeyboardHook::Key key) noexcept
+// Called on the keyboard hook thread for each key-down: it must return immediately
+// (no locks held for long, no I/O), the commands are sent asynchronously.
+// Returns true to consume the key.
+bool MainDlg::OnKeyPressed(KeyboardHook::Key key) noexcept
 {
     try
     {
+        if (m_dialogClosed || !m_mediaControlEnabled || !m_remoteControlAvailable)
+        {
+            // no sender to control -> pass the key on to Windows
+            return false;
+        }
+        const char* command = nullptr;
+        bool consume = false;
+
         switch (key)
         {
         case KeyboardHook::Key::PlayPause:
-        {
-            SendDacpCommand("playpause"s);
-        }
-        break;
-
         case KeyboardHook::Key::MediaNextTrack:
-        {
-            SendDacpCommand("nextitem"s);
-        }
-        break;
-
         case KeyboardHook::Key::MediaPreviousTrack:
         {
-            SendDacpCommand("previtem"s);
+            if (IsSystemMediaControlActive())
+            {
+                // Windows routes the media keys to our SMTC session, which forwards them to
+                // the sender. Handling them here as well would e.g. toggle play/pause twice.
+                return false;
+            }
+            command = key == KeyboardHook::Key::PlayPause ? "playpause" :
+                key == KeyboardHook::Key::MediaNextTrack ? "nextitem" : "previtem";
+        }
+        break;
+
+        case KeyboardHook::Key::PauseBreak:
+        {
+            // not a media key, so SMTC doesn't see it
+            command = "playpause";
         }
         break;
 
         case KeyboardHook::Key::VolumeDown:
         {
-            SendDacpCommand("volumedown"s);
+            // The volume keys control the sender's volume. Consume them,
+            // otherwise Windows lowers its master volume as well (GitHub issue #47).
+            command = "volumedown";
+            consume = true;
         }
         break;
 
         case KeyboardHook::Key::VolumeUp:
         {
-            SendDacpCommand("volumeup"s);
+            command = "volumeup";
+            consume = true;
         }
         break;
+
+        default:
+            return false;
         }
+
+        SendDacpCommand(command);
+        return consume;
     }
     catch (...)
     {
-        spdlog::error("OnKeyPressed: failed to send DACP command for key", (int)key);
     }
+    return false;
 }
 
 bool MainDlg::GetServiceName(std::string& name, std::string& subName) const noexcept
@@ -2249,6 +2720,10 @@ double MainDlg::GetVolume() const noexcept
 
 void MainDlg::SetVolume(double v) noexcept
 {
+    if (m_dialogClosed)
+    {
+        return;
+    }
     try
     {
         m_threadSetVolume.emplace_back([this, targetVolume = v]() 
@@ -2263,7 +2738,11 @@ void MainDlg::SetVolume(double v) noexcept
             {
                 do
                 {
-                    SendDacpCommand("volumeup"s);
+                    if (m_dialogClosed)
+                    {
+                        return;
+                    }
+                    SendDacpCommandSync("volumeup"s);
                     
                     int tries = 0;
                     while (currentVolume == pow(10.0, VariantValue::Key("Volume").Get<int64_t>(m_config) * 0.00005))
@@ -2284,7 +2763,11 @@ void MainDlg::SetVolume(double v) noexcept
             {
                 do
                 {
-                    SendDacpCommand("volumedown"s);
+                    if (m_dialogClosed)
+                    {
+                        return;
+                    }
+                    SendDacpCommandSync("volumedown"s);
 
                     int tries = 0;
                     while (currentVolume == pow(10.0, VariantValue::Key("Volume").Get<int64_t>(m_config) * 0.00005))
@@ -2326,19 +2809,8 @@ bool MainDlg::GetTrackInfo(wstring& track, wstring& album, wstring& artist, vect
         {
             artist = m_strCurrentArtist.toStdWString();
         }
-        const QPixmap& pixmap = m_currentAlbumArt ? *m_currentAlbumArt : m_pixmapShairport;
-
-        QByteArray array;
-        QBuffer buffer(&array);
-        
-        if (buffer.open(QIODevice::WriteOnly))
-        {
-            if (pixmap.save(&buffer, "PNG", 100))
-            {
-                art.resize(array.size());
-                memcpy(art.data(), array.data(), art.size());
-            }
-        }
+        // QPixmap must not be used off the GUI thread: the PNG has been encoded there already
+        art = m_currentArtPng.empty() ? m_logoPng : m_currentArtPng;
         return true;
     }
     catch(...)
@@ -2419,6 +2891,10 @@ void MainDlg::OnAbout()
     mainLayout->addWidget(group);
 
     dlg->setLayout(mainLayout);
+
+    // the dialog (and all its children) is deleted when leaving
+    const auto deleteDialog = qScopeGuard([&dlg]() { delete dlg.data(); });
+
     dlg->exec();
 }
 
@@ -2433,15 +2909,8 @@ void MainDlg::OnChangeAirport()
     const auto trayIcon         = VariantValue::Key("TrayIcon").TryGet<bool>(m_config).value_or(true);
 
 #ifdef Q_OS_WIN
-    bool autostart = false;
-    {
-        string strAutostart;
-
-        if (GetValueFromRegistry(HKEY_CURRENT_USER, GetAutoStartConfig().c_str(), strAutostart, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"))
-        {
-            autostart = !strAutostart.empty();
-        }
-    }
+    const wstring autostartName = QString::fromStdString(GetAutoStartConfig()).toStdWString();
+    const bool autostart = IsAutostartEnabled(autostartName);
 #endif
 
     QPointer<QDialog> dlg = new QDialog(this);
@@ -2504,8 +2973,8 @@ void MainDlg::OnChangeAirport()
             okButton->setEnabled(!text.isEmpty());
         });
 
-    dlg->connect(checkHasPassword, 
-#if Q_MOC_OUTPUT_REVISION <= 67
+    dlg->connect(checkHasPassword,
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
         &QCheckBox::stateChanged
 #else
         &QCheckBox::checkStateChanged
@@ -2540,7 +3009,10 @@ void MainDlg::OnChangeAirport()
 
     dlg->setLayout(mainLayout);
 
-    if (QDialog::Accepted == dlg->exec())
+    // the dialog (and all its children) is deleted when leaving
+    const auto deleteDialog = qScopeGuard([&dlg]() { delete dlg.data(); });
+
+    if (QDialog::Accepted == dlg->exec() && !m_dialogClosed)
     {
         spdlog::debug("OnChangeAirport accepted");
 
@@ -2580,28 +3052,33 @@ void MainDlg::OnChangeAirport()
 
         if (newAutostart != autostart)
         {
+            bool autostartChanged = false;
+
             if (newAutostart)
             {
-                char filePath[MAX_PATH]{};
-                if (0 == ::GetModuleFileNameA(NULL, filePath, sizeof(filePath)))
+                const wstring filePath = GetModulePath();
+
+                if (filePath.empty())
                 {
-                    throw runtime_error("could not get file path");
+                    spdlog::error("could not get file path: {}", ::GetLastError());
                 }
-
-                const string autostartPath = "\""s + string(filePath) + "\""s + (m_strConfigName.empty() ? ""s : " -config="s + m_strConfigName);
-
-                if (!PutValueToRegistry(HKEY_CURRENT_USER, GetAutoStartConfig().c_str()
-                    , autostartPath.c_str(), "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"))
+                else
                 {
-                    throw runtime_error("could not add autostart value to registry");
+                    const wstring autostartPath = L"\""s + filePath + L"\""s +
+                        (m_strConfigName.empty() ? wstring{} : L" -config="s + QString::fromStdString(m_strConfigName).toStdWString());
+
+                    autostartChanged = EnableAutostart(autostartName, autostartPath);
                 }
             }
             else
             {
-                if (!RemoveValueFromRegistry(HKEY_CURRENT_USER, GetAutoStartConfig().c_str(), "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"))
-                {
-                    throw runtime_error("could not remove autostart value from registry");
-                }
+                autostartChanged = DisableAutostart(autostartName);
+            }
+
+            if (!autostartChanged)
+            {
+                // never throw from a slot: just tell the user
+                ShowMessageBox(m_config, StringID::AUTOSTART_FAILED, this, MsgBoxType::Warning);
             }
         }
 #endif
@@ -2615,10 +3092,11 @@ void MainDlg::OnChangeAirport()
             if (newApName != apName || newHasPassword != hasPassword || (hasPassword && newPassword != password))
             {
                 // restart the RAOP service
-                ShowMessage(StringID::RECONFIG_RAOP_SERVICE);
+                RestartRaopService();
             }
         }
         UpdateWidgets();
+        PersistSettings();
     }
     else
     {
@@ -2760,8 +3238,14 @@ void MainDlg::OnOptions()
 
     dlg->setLayout(mainLayout);
 
-    if (QDialog::Accepted == dlg->exec())
+    // the dialog (and all its children) is deleted when leaving
+    const auto deleteDialog = qScopeGuard([&dlg]() { delete dlg.data(); });
+
+    if (QDialog::Accepted == dlg->exec() && !m_dialogClosed)
     {
+        // all changes which need a restart of the RAOP service are collected: one restart only
+        bool restartRaopService = false;
+
         const int newBuffering          = bufferingSlider->value();
         const string newAudioDevice     = soundDeviceDropList->currentData().toString().toStdString();
         const bool newLogToFile         = logToFileOption->checkState() == Qt::CheckState::Checked;
@@ -2781,7 +3265,7 @@ void MainDlg::OnOptions()
 
                 spdlog::info("Successfully changed DnsSD to {}", newForceNativeDnsSD ? "native" : "bonjour");
                 // restart the RAOP service
-                ShowMessage(StringID::RECONFIG_RAOP_SERVICE);
+                restartRaopService = true;
             }
             else
             {
@@ -2792,7 +3276,20 @@ void MainDlg::OnOptions()
         if (newNoMediaControl != noMediaControl)
         {
             VariantValue::Key("NoMediaControl").Set(m_config, newNoMediaControl);
-            ConfigureDacpBrowser();
+            m_mediaControlEnabled = !newNoMediaControl;
+
+            // (serialized with the RAOP service (re-)starts)
+            m_raopWorker.emplace_back([this]() -> void
+                {
+                    try
+                    {
+                        ConfigureDacpBrowser();
+                    }
+                    catch (const exception& e)
+                    {
+                        spdlog::error("failed to configure the DACP browser: {}", e.what());
+                    }
+                });
         }
         if (newSysMediaControl != sysMediaControl)
         {
@@ -2813,7 +3310,7 @@ void MainDlg::OnOptions()
             VariantValue::Key("EnableAirPlay2").Set(m_config, newAirPlay2);
 
             // restart the RAOP service
-            ShowMessage(StringID::RECONFIG_RAOP_SERVICE);
+            restartRaopService = true;
         }
         const bool newShowConnectionInfo = connectionInfoOption->checkState() == Qt::CheckState::Checked;
 
@@ -2833,7 +3330,13 @@ void MainDlg::OnOptions()
             VariantValue::Key("AudioDevice").Set(m_config, newAudioDevice);
 
             // restart the RAOP service
-            ShowMessage(StringID::RECONFIG_RAOP_SERVICE);
+            restartRaopService = true;
+        }
+        PersistSettings();
+
+        if (restartRaopService)
+        {
+            RestartRaopService();
         }
     }
     else

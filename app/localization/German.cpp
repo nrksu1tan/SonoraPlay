@@ -172,6 +172,22 @@ namespace Localization::German
 		case StringID::ACCESSIBLE_VOLUME_UP:
 			return "Lauter"s;
 
+		case StringID::LABEL_ENABLE_SYS_MM_CONTROL:
+#ifdef _WIN32
+			return "Systemintegrierte Mediensteuerung (SMTC)"s;
+#else
+			return "Systemintegrierte Mediensteuerung (MPRIS)"s;
+#endif
+
+		case StringID::LABEL_DNS_SD:
+			return "Dienstsuche"s;
+
+		case StringID::LABEL_SYSTEM:
+			return "System"s;
+
+		case StringID::AUTOSTART_FAILED:
+			return "Die Autostart-Einstellung konnte nicht ge\xc3\xa4ndert werden."s;
+
 		}
 		return English::GetString(id);
 	}
