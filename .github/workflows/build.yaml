@@ -1,60 +1,331 @@
-name: CI Build
+# Windows CI and releases for Sonora Play.
+#
+# Every push to main, pull request and v* tag builds the x64 Release exe with MSVC and the static vcpkg
+# dependencies, runs the unit tests and packages the Inno Setup installer and the portable zip.
+# A v* tag also publishes those files as a GitHub release. See docs/RELEASING.md.
+name: Windows build
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    tags: ['v*']
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Superseded pull request builds are cancelled. Builds of main and of tags always finish, so a long
+  # first build can fill the vcpkg binary cache.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # CMake target and exe name without ".exe". Also the prefix of the release files.
+  APP_NAME: SonoraPlay
+  # Configure preset from CMakePresets.json. Its build directory is out/build/<preset>.
+  PRESET: x64-Release
+  # Overrides the preset's RelWithDebInfo, because CMakeLists.txt only adds the tests to Debug and Release builds
+  BUILD_TYPE: Release
+  # Release-only variant of x64-windows-static (a community triplet that ships with vcpkg). CI never builds
+  # Debug, so this halves the dependency build. It's also the host triplet, so Qt is built once, not twice.
+  VCPKG_TRIPLET: x64-windows-static-release
+  VCPKG_DISABLE_METRICS: '1'
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
+    name: Build, test and package (x64)
+    runs-on: windows-latest
+    # Without a binary cache, the first build compiles Qt, FFmpeg and OpenSSL, which takes 1.5 to 3 hours.
+    # GitHub-hosted runners stop every job after 6 hours.
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      label: ${{ steps.version.outputs.label }}
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
+      - name: Check out
+        uses: actions/checkout@v7
 
-    - name: Install dependencies
-      run: |
-        sudo apt update
-        sudo apt install -y \
-          cmake build-essential \
-            libssl-dev libspdlog-dev libgtest-dev libgmock-dev libasound2-dev \
-            pkg-config libavcodec-dev libavutil-dev libswresample-dev
+      - name: Determine version
+        id: version
+        run: |
+          # The version comes from project(<name> VERSION x.y.z) in CMakeLists.txt. A release tag must match it,
+          # otherwise the app would report a different version than the release and offer the update forever.
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -notmatch '(?im)^\s*project\s*\(\s*[\w.+-]+\s+VERSION\s+(\d+(?:\.\d+){1,3})') {
+            throw 'CMakeLists.txt has no project(<name> VERSION x.y.z)'
+          }
+          $projectVersion = $Matches[1]
+          function ConvertTo-Version4([string] $v) { (($v.Split('.') + @('0', '0', '0'))[0..3] | ForEach-Object { [int] $_ }) -join '.' }
 
-    - name: Install sockpp
-      run: |
-        git clone --depth 1 -b v1.0.0 https://github.com/fpagliughi/sockpp.git
-        cd sockpp
-        cmake -B build . \
-          -DCMAKE_INSTALL_PREFIX=/usr \
-          -DSOCKPP_BUILD_STATIC=ON \
-          -DSOCKPP_WITH_OPENSSL=ON
-        cmake --build build
-        sudo cmake --install build
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?$') {
+              throw "Release tags look like v1.2.3 or v1.2.3-beta.1, not '$env:GITHUB_REF_NAME'"
+            }
+            $version = $Matches[1]
+            $label = $env:GITHUB_REF_NAME.Substring(1)
+            if ((ConvertTo-Version4 $version) -ne (ConvertTo-Version4 $projectVersion)) {
+              throw "Tag $env:GITHUB_REF_NAME doesn't match project(VERSION $projectVersion) in CMakeLists.txt. Bump the version first (docs/RELEASING.md)."
+            }
+          } else {
+            $version = $projectVersion
+            $label = "$projectVersion-ci.$env:GITHUB_RUN_NUMBER"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "label=$label" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version, file label $label"
 
-    - name: Set up Qt
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: '6.8.1'
-        target: desktop
-        arch: linux_gcc_64
+      - name: Set up the MSVC x64 developer environment
+        id: msvc
+        run: |
+          # Same as running vcvars64.bat: export every variable it adds or changes to the following steps
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'No Visual Studio installation with the x64 C++ tools found' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $vars = cmd /d /c "`"$vcvars`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "$vcvars failed" }
+          $changed = foreach ($line in $vars) {
+            # VCPKG_ROOT would point to the vcpkg copy inside Visual Studio
+            if ($line -match '^([^=]+)=(.*)$' -and $Matches[1] -ne 'VCPKG_ROOT' -and
+                [Environment]::GetEnvironmentVariable($Matches[1]) -ne $Matches[2]) { $line }
+          }
+          $changed | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $toolsVersion = ($vars | Where-Object { $_ -like 'VCToolsVersion=*' }) -replace '^VCToolsVersion=', ''
+          "tools-version=$toolsVersion" >> $env:GITHUB_OUTPUT
+          Write-Host "Visual Studio in $vs, MSVC $toolsVersion"
 
-    - name: Configure CMake
-      run: |
-        cmake -B build -S . \
-          -DCMAKE_BUILD_TYPE=Release
+      - name: Set up vcpkg
+        id: vcpkg
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          if (-not $baseline) { throw 'vcpkg.json has no builtin-baseline' }
+          # CMakePresets.json expects vcpkg next to the repository (${sourceParentDir}/vcpkg). A full clone,
+          # because vcpkg reads the port versions of the baseline from the git history.
+          $root = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'vcpkg'
+          git clone --quiet https://github.com/microsoft/vcpkg.git $root
+          git -C $root -c advice.detachedHead=false checkout --quiet $baseline
+          & "$root\bootstrap-vcpkg.bat" -disableMetrics
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          @(
+            "VCPKG_ROOT=$root"
+            "VCPKG_CACHE_DIR=$cache"
+            "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "baseline=$baseline" >> $env:GITHUB_OUTPUT
 
-    - name: Build
-      run: cmake --build build
+      # vcpkg binary cache: the "files" provider in a directory that actions/cache saves and restores.
+      # Each archive is named after its package ABI hash, so stale archives are never used by mistake. The key
+      # only picks the best candidate: same triplet and compiler, preferably the same baseline and vcpkg.json.
+      - name: Restore vcpkg binary cache
+        id: cache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-${{ env.VCPKG_TRIPLET }}-msvc${{ steps.msvc.outputs.tools-version }}-${{ steps.vcpkg.outputs.baseline }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ env.VCPKG_TRIPLET }}-msvc${{ steps.msvc.outputs.tools-version }}-${{ steps.vcpkg.outputs.baseline }}-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-${{ env.VCPKG_TRIPLET }}-msvc${{ steps.msvc.outputs.tools-version }}-${{ steps.vcpkg.outputs.baseline }}-
+            vcpkg-${{ env.VCPKG_TRIPLET }}-msvc${{ steps.msvc.outputs.tools-version }}-
 
-    - name: Run tests
-      run: ./build/ShairportQtTest
+      - name: List restored vcpkg archives
+        id: cache-before
+        run: |
+          $names = @(Get-ChildItem $env:VCPKG_CACHE_DIR -Recurse -File -Filter *.zip | ForEach-Object Name | Sort-Object)
+          [IO.File]::WriteAllLines((Join-Path $env:RUNNER_TEMP 'vcpkg-cache-before.txt'), [string[]] $names)
+          Write-Host "$($names.Count) archives restored"
 
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ShairportQt
-        path: build/ShairportQt
-        retention-days: 4
-        if-no-files-found: error
+      - name: Configure (installs the vcpkg dependencies)
+        id: configure
+        timeout-minutes: 300
+        run: |
+          # short buildtrees path: Qt's build tree is deep
+          $buildtrees = "$env:RUNNER_TEMP/vcpkg-buildtrees" -replace '\\', '/'
+          cmake --preset $env:PRESET `
+            "-DCMAKE_BUILD_TYPE=$env:BUILD_TYPE" `
+            "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TRIPLET" `
+            "-DVCPKG_HOST_TRIPLET=$env:VCPKG_TRIPLET" `
+            "-DVCPKG_INSTALL_OPTIONS=--clean-after-build;--x-buildtrees-root=$buildtrees"
+
+      # Runs even if the configure step failed or timed out, so the packages built so far are kept for the next run
+      - name: Prune vcpkg binary cache
+        id: cache-after
+        if: always() && steps.cache-before.outcome == 'success'
+        env:
+          CONFIGURE_OUTCOME: ${{ steps.configure.outcome }}
+        run: |
+          $cache = $env:VCPKG_CACHE_DIR
+          $before = @(Get-Content (Join-Path $env:RUNNER_TEMP 'vcpkg-cache-before.txt'))
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          # leftovers of an interrupted build: temporary files and archives that can't be opened
+          Get-ChildItem $cache -Recurse -File | Where-Object Extension -ne '.zip' | Remove-Item -Force
+          foreach ($zip in Get-ChildItem $cache -Recurse -File -Filter *.zip | Where-Object { $before -notcontains $_.Name }) {
+            try { [IO.Compression.ZipFile]::OpenRead($zip.FullName).Dispose() }
+            catch { Write-Warning "removing broken archive $($zip.Name)"; Remove-Item $zip.FullName -Force }
+          }
+          if ($env:CONFIGURE_OUTCOME -eq 'success') {
+            # An archive's name is the package ABI hash, which is the SHA-256 of share/<port>/vcpkg_abi_info.txt
+            # in the install tree. Delete the archives this build didn't use (older baselines and compilers).
+            $used = @(Get-ChildItem "out/build/$env:PRESET/vcpkg_installed/*/share/*/vcpkg_abi_info.txt" |
+              ForEach-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() })
+            $zips = @(Get-ChildItem $cache -Recurse -File -Filter *.zip)
+            $found = @($zips | Where-Object { $used -contains $_.BaseName })
+            if ($used.Count -gt 0 -and $found.Count -eq $used.Count) {
+              $zips | Where-Object { $used -notcontains $_.BaseName } |
+                ForEach-Object { Write-Host "pruning $($_.Name)"; Remove-Item $_.FullName -Force }
+            } else {
+              Write-Warning "only $($found.Count) of $($used.Count) installed packages are in the binary cache, not pruning"
+            }
+          }
+          $after = @(Get-ChildItem $cache -Recurse -File -Filter *.zip | ForEach-Object Name | Sort-Object)
+          $changed = ($before -join ',') -ne ($after -join ',')
+          Write-Host "$($before.Count) archives before, $($after.Count) after, changed: $changed"
+          "changed=$($changed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      # Cache entries are immutable, so every change is saved under a new key. GitHub evicts unused entries.
+      - name: Save vcpkg binary cache
+        if: always() && steps.cache-after.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: ${{ steps.cache-restore.outputs.cache-primary-key }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload vcpkg logs
+        if: failure() && steps.configure.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vcpkg-logs
+          path: |
+            ${{ runner.temp }}/vcpkg-buildtrees/**/*.log
+            out/build/${{ env.PRESET }}/vcpkg-manifest-install.log
+            out/build/${{ env.PRESET }}/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build
+        timeout-minutes: 60
+        run: cmake --build "out/build/$env:PRESET" --parallel
+
+      - name: Run unit tests
+        timeout-minutes: 20
+        run: ctest --test-dir "out/build/$env:PRESET" --output-on-failure --no-tests=error --timeout 900
+
+      - name: Check that the exe is self-contained
+        run: |
+          $exe = (Resolve-Path "out/build/$env:PRESET/$env:APP_NAME.exe").Path
+          # Static Qt links its default plugins into the exe. Without the platform plugin the app can't start.
+          $content = [IO.File]::ReadAllText($exe, [Text.Encoding]::GetEncoding(28591))
+          if (-not $content.Contains('QWindowsIntegrationPlugin')) { throw "$exe lacks Qt's windows platform plugin" }
+          if (-not $content.Contains('QModernWindowsStylePlugin')) { Write-Warning "$exe lacks Qt's native Windows style plugin" }
+
+          $dlls = @(dumpbin /nologo /dependents $exe | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' } | Sort-Object -Unique)
+          if ($LASTEXITCODE -ne 0 -or $dlls.Count -eq 0) { throw "dumpbin failed on $exe" }
+          Write-Host "$exe imports:"
+          $dlls | ForEach-Object { Write-Host "  $_" }
+          # The VC++ runtime is installed on the runner, but not on every PC, so it's rejected by name.
+          # Anything else must be in System32 (API sets like api-ms-win-core-* are virtual).
+          $system32 = Join-Path $env:SystemRoot 'System32'
+          $foreign = @($dlls | Where-Object {
+            $_ -match '^(vcruntime|msvcp|concrt|vccorlib|ucrtbased|api-ms-win-crt-)' -or
+            ($_ -notmatch '^(api|ext)-ms-' -and -not (Test-Path (Join-Path $system32 $_)))
+          })
+          if ($foreign) { throw "$exe needs DLLs that aren't part of Windows: $($foreign -join ', ')" }
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v7
+        with:
+          # a single file uploaded as is: the artifact is the exe itself, named after it
+          path: out/build/${{ env.PRESET }}/${{ env.APP_NAME }}.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build installer and portable zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LABEL: ${{ steps.version.outputs.label }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Find-Iscc {
+            @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source) +
+            @(Get-ChildItem "$env:ProgramFiles\Inno Setup *\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | ForEach-Object FullName) |
+              Where-Object { $_ } | Select-Object -First 1
+          }
+          # Inno Setup is preinstalled on the Windows runners. Install it if an image ever drops it.
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw 'Inno Setup (ISCC.exe) not found' }
+          Write-Host "Using $iscc"
+
+          $build = (Resolve-Path "out/build/$env:PRESET").Path
+          $dist = (New-Item -ItemType Directory -Force dist).FullName
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DVersionLabel=$env:LABEL" "/DAppExeBase=$env:APP_NAME" "/DBuildDir=$build" "/O$dist" installer/SonoraPlay.iss
+
+          $stage = Join-Path $env:RUNNER_TEMP 'portable'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "$build/$env:APP_NAME.exe" $stage
+          Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
+          Copy-Item README.md $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "$dist/$env:APP_NAME-$env:LABEL-win64.zip" -CompressionLevel Optimal
+
+          $sums = @(Get-ChildItem $dist -File | Sort-Object Name | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          })
+          $sums | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+          $sums | ForEach-Object { Write-Host $_ }
+
+      - name: Upload installer and portable zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download installer and portable zip
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - name: Create the release (or replace its files when the workflow is re-run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          LABEL: ${{ needs.build.outputs.label }}
+        run: |
+          $files = @(Get-ChildItem dist -File | ForEach-Object FullName)
+          gh release view $env:TAG --json tagName *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @files --clobber
+          } else {
+            # Tags with a suffix (v1.2.3-beta.1) become pre-releases, which /releases/latest skips.
+            # gh uploads the files before it publishes the release, so the update check never sees it half done.
+            $ghArgs = @('release', 'create', $env:TAG) + $files + @('--title', "Sonora Play $env:LABEL", '--generate-notes', '--verify-tag')
+            if ($env:LABEL -match '-') { $ghArgs += '--prerelease' }
+            gh @ghArgs
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh failed with exit code $LASTEXITCODE" }

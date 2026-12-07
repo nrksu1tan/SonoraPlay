@@ -32,14 +32,83 @@ Linux code inherited from ShairportQt is still in the tree, but this project doe
 - Better sync and latency (PTP drift correction), WASAPI audio output
 - AirPlay 2 together with password protection, and multi-room
 
+## Installation
+
+Download the latest version from the [Releases page](https://github.com/nrksu1tan/SonoraPlay/releases/latest).
+Sonora Play needs 64-bit Windows 10 (version 1809 or later) or Windows 11. On Arm64 PCs the x64 build runs under
+emulation.
+
+- **Installer** (`SonoraPlay-<version>-setup.exe`, recommended): installs Sonora Play for all users in
+  `C:\Program Files\Sonora Play` and needs administrator rights. It adds a Start menu shortcut and, if you want, a
+  desktop icon and "start with Windows". It also adds Windows Firewall rules so that AirPlay senders can reach
+  Sonora Play on private and domain networks. To update, run the new installer: it closes Sonora Play and keeps
+  your settings.
+- **Portable** (`SonoraPlay-<version>-win64.zip`): unzip it anywhere and run `SonoraPlay.exe`. The exe is
+  self-contained and needs no other files. When Windows Firewall asks, allow access on private networks.
+
+Sonora Play isn't code-signed, so Microsoft Defender SmartScreen may show "Windows protected your PC" the first time
+you start the installer or the exe. Click **More info**, then **Run anyway**. Your browser may also warn that the
+file isn't commonly downloaded. Each release lists the SHA-256 hashes of its files in `SHA256SUMS.txt`. To check
+that a download is intact, compare it with the output of `Get-FileHash <file>` in PowerShell.
+
+Your iPhone, iPad or Mac only finds Sonora Play if your PC's network is set to **Private** in the Windows network
+settings. The firewall rules don't cover public networks.
+
+To uninstall, use Settings > Apps. Your settings stay in your user profile and are used again if you reinstall.
+
 ## Building (Windows)
 
-You'll need Visual Studio 2022 or newer with the "Desktop development with C++" workload, and
-[vcpkg](https://github.com/microsoft/vcpkg) for these dependencies: Qt 6 (`qtbase`), OpenSSL, spdlog, sockpp,
-WinToast, GTest, and FFmpeg (`avcodec`, `swresample`) for AirPlay 2.
+You'll need:
 
-Open the folder in Visual Studio as a CMake project and pick the `x64-Release` preset. Step-by-step build instructions
-will follow.
+- Visual Studio 2022 or newer with the "Desktop development with C++" workload, which includes CMake and Ninja
+- Git
+- [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer, only to build the installer
+
+The dependencies come from [vcpkg](https://github.com/microsoft/vcpkg) and are linked statically: Qt 6 (`qtbase`),
+OpenSSL, spdlog, sockpp, WinToast, GTest, and FFmpeg (`avcodec`, `swresample`) for AirPlay 2.
+
+1. Clone vcpkg next to this repository, because the CMake presets look for it in `..\vcpkg`. Use a full clone, not
+   `--depth 1`: `vcpkg.json` pins the dependency versions with a `builtin-baseline` commit.
+
+   ```
+   git clone https://github.com/microsoft/vcpkg ..\vcpkg
+   ..\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+   ```
+
+2. Open the "x64 Native Tools Command Prompt" or "Developer PowerShell" for Visual Studio in the repository folder,
+   then configure and build:
+
+   ```
+   cmake --preset x64-Release
+   cmake --build out\build\x64-Release
+   ```
+
+   The first configure builds Qt, FFmpeg, OpenSSL and the other dependencies, which takes an hour or more. vcpkg
+   caches them, so later builds are fast. The result is `out\build\x64-Release\SonoraPlay.exe`, a single exe that
+   needs no DLLs. You can also open the folder in Visual Studio and pick the `x64-Release` preset there.
+
+   To save time, add `-DVCPKG_HOST_TRIPLET=x64-windows-static` to the first command. Otherwise vcpkg builds Qt a
+   second time, as a dynamic host tool.
+
+3. The unit tests are built for the Debug and Release build types, but not for the preset's default
+   (RelWithDebInfo). To build and run them:
+
+   ```
+   cmake --preset x64-Release -DCMAKE_BUILD_TYPE=Release
+   cmake --build out\build\x64-Release
+   ctest --test-dir out\build\x64-Release --output-on-failure
+   ```
+
+4. To build the installer, pass the version to the Inno Setup compiler:
+
+   ```
+   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.2.3 installer\SonoraPlay.iss
+   ```
+
+   It writes `installer\Output\SonoraPlay-1.2.3-setup.exe`.
+
+GitHub Actions builds and tests every push and pull request the same way (`.github/workflows/build.yaml`) and
+publishes a release for every `v*` tag. [docs/RELEASING.md](docs/RELEASING.md) explains how to cut a release.
 
 ## Credits
 
