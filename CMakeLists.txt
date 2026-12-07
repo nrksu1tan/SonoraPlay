@@ -28,7 +28,7 @@ find_package(sockpp CONFIG REQUIRED)
 
 # Shairport Library
 set(LIBRARY_SOURCES lib/dnssd.cpp lib/RaopServer.cpp lib/LayerCake.cpp lib/base64.cpp 
-        lib/crypto.cpp lib/HairTunes.cpp lib/libutils.cpp lib/RaopEndpoint.cpp
+        lib/crypto.cpp lib/HairTunes.cpp lib/AlacDecoder.cpp lib/libutils.cpp lib/RaopEndpoint.cpp
         lib/audio/AlsaAudio.cpp lib/audio/AudioPlayer.cpp lib/SuspendInhibitor.cpp lib/Networking.cpp
         lib/DmapParser.cpp lib/KeyboardHook.cpp)
 
@@ -177,7 +177,9 @@ if (NOT(CMAKE_BUILD_TYPE MATCHES ".*MinSize.*") AND NOT(CMAKE_BUILD_TYPE MATCHES
                         test/QueueTest.cpp
                         test/NetworkingTest.cpp
                         test/ValueTest.cpp
-                        test/AirPlay2Test.cpp)
+                        test/AirPlay2Test.cpp
+                        test/AlacDecoderTest.cpp
+                        test/NetworkHardeningTest.cpp)
 
     add_executable(ShairportQtTest ${TEST_SOURCES})
 
@@ -193,6 +195,15 @@ if (NOT(CMAKE_BUILD_TYPE MATCHES ".*MinSize.*") AND NOT(CMAKE_BUILD_TYPE MATCHES
     target_link_libraries(ShairportQtTest PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     target_link_libraries(ShairportQtTest PRIVATE Sockpp::sockpp-static)
     target_link_libraries(ShairportQtTest PRIVATE spdlog::spdlog spdlog::spdlog_header_only)
+    if (SHAIRPORT_FFMPEG_FOUND)
+        # the ALAC tests encode their test streams with FFmpeg
+        target_compile_definitions(ShairportQtTest PRIVATE SHAIRPORT_HAS_FFMPEG=1)
+        if (UNIX)
+            target_link_libraries(ShairportQtTest PRIVATE PkgConfig::FFMPEG)
+        else()
+            target_include_directories(ShairportQtTest PRIVATE ${FFMPEG_INCLUDE_DIRS})
+        endif()
+    endif()
 if (UNIX)
     target_link_libraries(ShairportQtTest PRIVATE asound)
 endif()

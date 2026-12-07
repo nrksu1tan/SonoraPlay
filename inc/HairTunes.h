@@ -11,10 +11,7 @@
 #include "crypto.h"
 #include "IAudioSession.h"
 
-namespace alac
-{
-    struct Decoder;
-};
+class AlacDecoder;
 
 class HairTunes
     : public IRtpRequestHandler
@@ -53,6 +50,11 @@ private:
 
     void AlacDecode(std::unique_ptr<RtpPacket>& packet);
 
+    // true if a FLUSH in progress discards the packet with this sequence number (call with m_mtxQueue locked)
+    bool IsFlushed(uint16_t seq) const noexcept;
+
+    void Shutdown() noexcept;
+
     static int16_t ApplyVolumeToChannel(const int16_t in, const double lfVolume, double& e);
 
 private:
@@ -83,7 +85,7 @@ private:
     int                                     m_frameBytes;
     int                                     m_samplingRate;
     
-    alac::Decoder*                          m_decoder = nullptr;
+    std::unique_ptr<AlacDecoder>            m_decoder;
     
     std::atomic_bool                        m_mute;
 
@@ -92,6 +94,8 @@ private:
     std::mutex                              m_mtxQueue;
     ShairportQT::Condition                  m_condQueue;
     std::atomic_bool                        m_stopThread;
+    std::atomic_bool                        m_stopResend{ false };
+    // 0: no FLUSH in progress, FLUSH_ALL: discard everything, otherwise 0x10000 | first sequence number to keep
     std::atomic_uint                        m_flush;
         
     std::unique_ptr<RtpEndpoint>            m_controlEndpoint;
