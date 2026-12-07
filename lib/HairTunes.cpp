@@ -11,6 +11,17 @@
 using namespace std;
 using namespace literals;
 
+namespace
+{
+    // A gap larger than this (~1 s of audio at 352 samples per packet) isn't worth a resend request:
+    // the sender doesn't keep that much, and the packets would arrive too late to be played anyway.
+    constexpr short MAX_RESEND_PACKETS = 128;
+
+    // This many consecutive stale stream packets (~0.5 s) mean the sender restarted its sequence
+    // numbers without a FLUSH, so playback follows the new sequence instead of dropping it forever.
+    constexpr size_t MAX_STALE_LIVE_PACKETS = 64;
+}
+
 namespace alac
 {
     typedef struct Decoder Decoder;
@@ -241,6 +252,12 @@ string HairTunes::GetConnectionInfo() const
 
 bool HairTunes::AsyncRequestResend(const USHORT nSeq, const short nCount) noexcept
 {
+    if (nCount <= 0 || nCount > MAX_RESEND_PACKETS)
+    {
+        // nothing to request, or too much to be recovered: play on without waiting
+        spdlog::debug("not requesting resend of {} packets from seq {}", nCount, nSeq);
+        return false;
+    }
     try
     {
         unique_lock<mutex> sync(m_mtxResend);
@@ -392,7 +409,10 @@ void HairTunes::RunQueue() noexcept
             // dequeue packet
             auto packet = move(m_packetQueue.front());
             m_packetQueue.pop_front();
-    	    
+
+            m_lastPlayedSeq = packet->getSeqNo();
+            m_hasLastPlayedSeq = true;
+
             // unlock the queue
             sync.unlock();
 
@@ -631,6 +651,25 @@ void HairTunes::QueuePacket(unique_ptr<RtpPacket>&& p, bool isResendPacket)
 		const USHORT nCurSeq = p->getSeqNo();
 
 		unique_lock<mutex> sync(m_mtxQueue);
+
+        if (m_hasLastPlayedSeq && static_cast<short>(nCurSeq - m_lastPlayedSeq) <= 0)
+        {
+            // This packet was already played (or skipped). It must not be queued again: with a weak
+            // Wi-Fi link the queue runs empty, a late resend response would then restart playback in
+            // the past, the gap to the next packet would trigger another resend, and the last second
+            // in the sender's retransmit buffer would loop forever.
+            if (isResendPacket || ++m_staleLivePackets < MAX_STALE_LIVE_PACKETS)
+            {
+                spdlog::debug("dropping stale packet {} (last played {})", (long)nCurSeq, (long)m_lastPlayedSeq);
+                return;
+            }
+            spdlog::info("sender restarted sequence at {} (last played {})", (long)nCurSeq, (long)m_lastPlayedSeq);
+            m_hasLastPlayedSeq = false;
+        }
+        if (!isResendPacket)
+        {
+            m_staleLivePackets = 0;
+        }
 
 		if (!m_packetQueue.empty())
 		{

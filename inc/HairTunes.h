@@ -99,6 +99,11 @@ private:
     std::unique_ptr<RtpEndpoint>            m_timingEndpoint;
 
     std::list<std::unique_ptr<RtpPacket>>   m_packetQueue;
+    // sequence number of the last packet taken from m_packetQueue for playback (guarded by m_mtxQueue).
+    // Older packets (late resends, duplicates) are dropped, so old audio is never played twice.
+    bool                                    m_hasLastPlayedSeq{ false };
+    uint16_t                                m_lastPlayedSeq{ 0 };
+    size_t                                  m_staleLivePackets{ 0 };
     std::list<ResendRequestPtr>             m_queueResend;
     std::list<ResendRequestPtr>             m_ringResend;
     std::mutex                              m_mtxResend;
