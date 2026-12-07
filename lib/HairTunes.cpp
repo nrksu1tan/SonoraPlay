@@ -71,19 +71,40 @@ HairTunes::HairTunes(const SharedPtr<IValueCollection> config, SharedPtr<IValueC
         return true;
     });
 
+    // fmtp comes from the sender's SDP (ANNOUNCE), so every value is untrusted:
+    // 96 <frameLength> <version> <bitDepth> <pb> <mb> <kb> <channels> <maxRun> <maxFrameBytes> <avgBitRate> <sampleRate>
     if (fmtpList.size() != 12)
     {
-        assert(false);
-        fmtpList.resize(12);
+        throw runtime_error("invalid fmtp: expected 12 values");
     }
-
     if (fmtpList[3] != SAMPLE_SIZE)
 	{
 		throw runtime_error("only 16-bit samples supported");
 	}
-    assert(fmtpList[7] == NUM_CHANNELS);
+    if (fmtpList[7] != NUM_CHANNELS)
+    {
+        throw runtime_error("only stereo supported");
+    }
+    // one decoded frame (frameLength * 4 bytes) has to fit into an RtpPacket (4096 bytes)
+    if (fmtpList[1] < 1 || fmtpList[1] > 1024)
+    {
+        throw runtime_error("invalid fmtp frame length");
+    }
+    // the decoder shifts by kb, and keeps pb, mb and maxRun in 8 bits
+    if (fmtpList[6] < 1 || fmtpList[6] > 24 ||
+        fmtpList[4] < 0 || fmtpList[4] > 255 ||
+        fmtpList[5] < 0 || fmtpList[5] > 255 ||
+        fmtpList[8] < 0 || fmtpList[8] > 255)
+    {
+        throw runtime_error("invalid fmtp rice parameters");
+    }
+    // a zero rate would divide by zero in GetProgressTime()
+    if (fmtpList[11] < 8000 || fmtpList[11] > 192000)
+    {
+        throw runtime_error("invalid fmtp sample rate");
+    }
 
-    m_frameBytes	= fmtpList[1] << 2; 
+    m_frameBytes	= fmtpList[1] << 2;
     m_samplingRate  = fmtpList[11];
     m_mute          = false;
 
