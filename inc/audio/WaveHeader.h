@@ -25,7 +25,8 @@ namespace AlsaAudio
             uint32_t	subchunk2Size;
         } myData;
     public:
-        inline void init(uint32_t sampleRate = 44100, uint8_t bitDepth = 16, uint8_t numChans = 2)
+        // bitDepth: 16, 24 or 32 for integer PCM, 32 for float (isFloat: WAVE_FORMAT_IEEE_FLOAT, samples in [-1, 1])
+        inline void init(uint32_t sampleRate = 44100, uint8_t bitDepth = 16, uint8_t numChans = 2, bool isFloat = false)
         {
             // set all the ASCII literals
             memcpy(myData.chunkID, "RIFF", 4);
@@ -34,7 +35,7 @@ namespace AlsaAudio
             memcpy(myData.subchunk2ID, "data", 4);
 
             // set all the known numeric values
-            myData.audioFormat = 1;
+            myData.audioFormat = isFloat ? 3 : 1;
             myData.chunkSize = 36;
             myData.subchunk1Size = 16;
             myData.subchunk2Size = 0;
@@ -58,4 +59,7 @@ namespace AlsaAudio
             return sizeof(myData);
         }
     };
+
+    // the canonical 44-byte header: the audio output reads exactly this from a pipe
+    static_assert(sizeof(WaveHeader) == 44, "unexpected padding in WaveHeader");
 } // namespace AlsaAudio

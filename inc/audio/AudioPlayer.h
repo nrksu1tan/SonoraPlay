@@ -1,43 +1,30 @@
 /////////////////////////////////////////////////////////////////////////////////
-// AudioPlayer
+// AudioPlayer: Windows audio output (WASAPI), one per playback stream.
+// Used by AlsaAudio::Play() (audio/PlaySound.h).
 
 #pragma once
 
-#include "Mmsystem.h"
 #include <memory>
-#include <objidl.h>
+#include <string>
+#include "audio/PlaySound.h"
 
-class 	WavePlayThread;
+struct IStream;
 
-///////////////////////////////////////////////////////////
-// AudioPlayer
-
-class AudioPlayer 
+class AudioPlayer
 {
 public:
-	AudioPlayer(const std::string device = "default");
+	// stream: starts with a WAV header; a BlobStream pipe also provides gain, discards and the latency report
+	AudioPlayer(IStream* stream, std::string device, AlsaAudio::OutputOptions options);
 	~AudioPlayer();
 
-	// data stream
-	// set "isRawStream" to true if there is now wav-header
-	bool	Init(IStream* pDataSource, bool isRawStream = false);
-	void	Close();
+	AudioPlayer(const AudioPlayer&) = delete;
+	AudioPlayer& operator=(const AudioPlayer&) = delete;
 
-	void	Play();
-	void	Pause();
+	// Plays the stream to its end on the calling thread (which it registers with MMCSS):
+	// 0 when done, nonzero if the stream can't be played.
+	int Run() noexcept;
 
-	void	WaitDone();
-
-	void	Mute(bool bMute);
-	bool	IsMuted() const;
-		
-public:
-	// the default implementation just copies the data over from the stream
-	virtual bool OnPlayAudio(unsigned char* pData, unsigned long dwLen);
-
-protected:
-	IStream*						m_pAudioData;
-	std::shared_ptr<WavePlayThread>	m_threadWavePlay;
-	const std::string				m_device;
+private:
+	struct Impl;
+	std::unique_ptr<Impl> m_impl;
 };
-

@@ -1425,11 +1425,70 @@ public:
     void Clear() noexcept
     {
         const std::lock_guard<std::mutex> guard(m_mtxData);
+        ClearLocked();
+    }
 
-        m_buffer.clear();
-        m_readPos = 0;
-        m_writePos = 0;
-        m_bWriteStream = false;
+    // --- audio pipe: shared between the producer (decoder) and the audio output ---
+
+    // Pipe mode: drops every byte that has been written but not read yet, so it is never played.
+    // Bytes at stream offsets below keepBelowOffset are kept when they haven't been read yet
+    // (pass the size of the WAV header, which the audio output reads first).
+    // The audio output sees GetDiscardCount() change and drops what its device still buffers.
+    void Discard(uint64_t keepBelowOffset = 0) noexcept
+    {
+        const std::lock_guard<std::mutex> guard(m_mtxData);
+
+        if (m_mode == Mode::blob)
+        {
+            return;
+        }
+        const uint64_t totalRead = m_totalRead;
+        size_t keep = 0;
+
+        if (totalRead < keepBelowOffset)
+        {
+            keep = static_cast<size_t>(keepBelowOffset - totalRead);
+
+            if (keep > m_buffer.size())
+            {
+                keep = m_buffer.size();
+            }
+        }
+        m_buffer.resize(keep);
+        ++m_discardCount;
+    }
+
+    uint64_t GetDiscardCount() const noexcept
+    {
+        return m_discardCount;
+    }
+
+    // pipe mode: number of bytes the reader has taken out of the pipe so far
+    uint64_t GetTotalRead() const noexcept
+    {
+        return m_totalRead;
+    }
+
+    // linear gain the audio output applies (smoothly) to the samples: 1.0 = unchanged
+    void SetGain(float gain) noexcept
+    {
+        m_gain = gain;
+    }
+
+    float GetGain() const noexcept
+    {
+        return m_gain;
+    }
+
+    // set by the audio output: time from a sample leaving the pipe until it is heard
+    void SetOutputLatencyNs(int64_t latencyNs) noexcept
+    {
+        m_outputLatencyNs = latencyNs;
+    }
+
+    int64_t GetOutputLatencyNs() const noexcept
+    {
+        return m_outputLatencyNs;
     }
 
     size_t GetSize() const noexcept
@@ -1826,6 +1885,8 @@ public:
         }
         else
         {
+            m_totalRead += cBytesRead;
+
             const size_t newSize = m_buffer.size() - cBytesRead;
 
             if (newSize)
@@ -1961,7 +2022,8 @@ public:
 
         if (libNewSize.u.LowPart == 0)
         {
-            Clear();
+            // m_mtxData is locked already: Clear() would deadlock
+            ClearLocked();
             return S_OK;
         }
 
@@ -1986,13 +2048,25 @@ public:
     }
 
 private:
+    void ClearLocked() noexcept
+    {
+        m_buffer.clear();
+        m_readPos = 0;
+        m_writePos = 0;
+        m_bWriteStream = false;
+    }
+
     std::vector<BYTE> m_buffer;
-    ULONG m_readPos;
-    ULONG m_writePos;
-    std::atomic_bool  m_bWriteStream;
+    ULONG m_readPos{ 0 };
+    ULONG m_writePos{ 0 };
+    std::atomic_bool  m_bWriteStream{ false };
     std::condition_variable m_hasData;
     mutable std::mutex m_mtxData;
     Mode m_mode;
+    std::atomic<uint64_t> m_totalRead{ 0 };
+    std::atomic<uint64_t> m_discardCount{ 0 };
+    std::atomic<float> m_gain{ 1.0f };
+    std::atomic<int64_t> m_outputLatencyNs{ 0 };
 };
 
 template <class T>
