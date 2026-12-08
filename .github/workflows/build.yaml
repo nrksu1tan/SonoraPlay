@@ -3,6 +3,7 @@
 # Every push to main, pull request and v* tag builds the x64 Release exe with MSVC and the static vcpkg
 # dependencies, runs the unit tests and packages the Inno Setup installer and the portable zip.
 # A v* tag also publishes those files as a GitHub release. See docs/RELEASING.md.
+# Releases are code-signed through SignPath once the repository has its settings, see docs/CODE_SIGNING.md.
 name: Windows build
 
 on:
@@ -33,6 +34,9 @@ env:
   # Debug, so this halves the dependency build. It's also the host triplet, so Qt is built once, not twice.
   VCPKG_TRIPLET: x64-windows-static-release
   VCPKG_DISABLE_METRICS: '1'
+  # Code signing (SignPath Foundation, docs/CODE_SIGNING.md): only releases, and only once the repository has
+  # the variable SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN. Each signing request is approved by hand.
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   build:
@@ -239,6 +243,7 @@ jobs:
           if ($foreign) { throw "$exe needs DLLs that aren't part of Windows: $($foreign -join ', ')" }
 
       - name: Upload exe
+        id: upload-exe
         uses: actions/upload-artifact@v7
         with:
           # a single file uploaded as is: the artifact is the exe itself, named after it
@@ -247,7 +252,46 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Build installer and portable zip
+      # The symbols of a release: a crash report (.dmp) sent by a user shows where it crashed only with them
+      # (only releases: the PDB is large, Qt's symbols are in it)
+      - name: Upload symbols
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ steps.version.outputs.label }}
+          path: out/build/${{ env.PRESET }}/${{ env.APP_NAME }}.pdb
+          if-no-files-found: warn
+          retention-days: 90
+
+      # The exe is signed before it goes into the installer and the zip
+      - name: Sign exe
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'SonoraPlay' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.upload-exe.outputs.artifact-id }}
+          skip-decompress: true
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/exe
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+
+      - name: Use the signed exe
+        if: env.SIGN == 'true'
+        run: |
+          $signed = Get-ChildItem signed/exe -Recurse -Filter "$env:APP_NAME.exe" | Select-Object -First 1
+          if (-not $signed) { throw 'SignPath returned no exe' }
+          $signature = Get-AuthenticodeSignature $signed.FullName
+          if ($signature.Status -ne 'Valid') { throw "the signature of the exe isn't valid: $($signature.Status)" }
+          Write-Host "signed by: $($signature.SignerCertificate.Subject)"
+          Copy-Item $signed.FullName "out/build/$env:PRESET/$env:APP_NAME.exe" -Force
+
+      - name: Build installer
         env:
           VERSION: ${{ steps.version.outputs.version }}
           LABEL: ${{ steps.version.outputs.label }}
@@ -271,6 +315,52 @@ jobs:
           $build = (Resolve-Path "out/build/$env:PRESET").Path
           $dist = (New-Item -ItemType Directory -Force dist).FullName
           & $iscc /Qp "/DAppVersion=$env:VERSION" "/DVersionLabel=$env:LABEL" "/DAppExeBase=$env:APP_NAME" "/DBuildDir=$build" "/O$dist" installer/SonoraPlay.iss
+
+      - name: Upload unsigned installer
+        id: upload-installer
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.APP_NAME }}-${{ steps.version.outputs.label }}-setup.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'SonoraPlay' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.upload-installer.outputs.artifact-id }}
+          skip-decompress: true
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/installer
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+
+      - name: Use the signed installer
+        if: env.SIGN == 'true'
+        env:
+          LABEL: ${{ steps.version.outputs.label }}
+        run: |
+          $name = "$env:APP_NAME-$env:LABEL-setup.exe"
+          $signed = Get-ChildItem signed/installer -Recurse -Filter $name | Select-Object -First 1
+          if (-not $signed) { throw 'SignPath returned no installer' }
+          $signature = Get-AuthenticodeSignature $signed.FullName
+          if ($signature.Status -ne 'Valid') { throw "the signature of the installer isn't valid: $($signature.Status)" }
+          Copy-Item $signed.FullName (Join-Path dist $name) -Force
+
+      - name: Build portable zip and checksums
+        env:
+          LABEL: ${{ steps.version.outputs.label }}
+        run: |
+          $build = (Resolve-Path "out/build/$env:PRESET").Path
+          $dist = (Resolve-Path dist).Path
 
           $stage = Join-Path $env:RUNNER_TEMP 'portable'
           New-Item -ItemType Directory -Force $stage | Out-Null
@@ -304,6 +394,13 @@ jobs:
       run:
         shell: pwsh
     steps:
+      # docs/release-notes/<tag>.md, if there is one, goes above the generated notes
+      - name: Check out the release notes
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: docs/release-notes
+          path: source
+
       - name: Download installer and portable zip
         uses: actions/download-artifact@v8
         with:
@@ -326,6 +423,8 @@ jobs:
             # gh uploads the files before it publishes the release, so the update check never sees it half done.
             $ghArgs = @('release', 'create', $env:TAG) + $files + @('--title', "Sonora Play $env:LABEL", '--generate-notes', '--verify-tag')
             if ($env:LABEL -match '-') { $ghArgs += '--prerelease' }
+            $notes = "source/docs/release-notes/$env:TAG.md"
+            if (Test-Path $notes) { $ghArgs += @('--notes-file', $notes) }
             gh @ghArgs
           }
           if ($LASTEXITCODE -ne 0) { throw "gh failed with exit code $LASTEXITCODE" }

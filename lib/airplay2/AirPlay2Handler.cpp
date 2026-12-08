@@ -955,6 +955,25 @@ namespace AirPlay2
             return;
         }
         // phase 1: timing and event channel
+        if (m_host)
+        {
+            // the model and the system of the sender, for bug reports (its name, device ID and MAC address stay out)
+            string details = setup.Get("model").AsString();
+            const string os = setup.Get("osName").AsString() + (setup.Has("osVersion") ? " "s + setup.Get("osVersion").AsString() : ""s);
+
+            if (!os.empty() && os != " ")
+            {
+                details += (details.empty() ? ""s : ", "s) + os;
+            }
+            if (const string version = setup.Get("sourceVersion").AsString(); !version.empty())
+            {
+                details += (details.empty() ? ""s : ", "s) + "AirPlay "s + version;
+            }
+            if (!details.empty())
+            {
+                m_host->OnSenderDetails(request.remoteAddr, details);
+            }
+        }
         const auto& timingProtocol = setup.Get("timingProtocol").AsString();
 
         if (!timingProtocol.empty() && timingProtocol != "PTP")

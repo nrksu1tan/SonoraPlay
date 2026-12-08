@@ -505,7 +505,7 @@ private:
     ComPtr<IMMDevice> ResolveDevice();
     bool OpenDevice();
     bool OpenOn(IMMDevice* device);
-    bool OpenExclusive(IMMDevice* device, HRESULT& reason);
+    bool OpenExclusive(IMMDevice* device, HRESULT& reason, bool& refused);
     bool OpenShared(IMMDevice* device);
     bool FinishOpen(const ComPtr<IAudioClient>& client, const PcmFormat& format, bool exclusive, UINT32 periodFrames);
     void ConfigurePipeline();
@@ -519,6 +519,7 @@ private:
     void RenderNull();
     void CheckDiscard();
     size_t Produce(BYTE* dst, size_t frames, size_t padding);
+    void TraceLevel(const BYTE* data, size_t frames) noexcept;
     size_t ProduceFloat(float* out, size_t frames, bool dspActive);
     size_t PassThrough(BYTE* dst, size_t frames);
     size_t ReadInput(float* mapped, size_t frames, bool dspActive);
@@ -598,6 +599,11 @@ private:
     // statistics
     uint64_t                        m_interruptions{ 0 };
     uint64_t                        m_discards{ 0 };
+
+    // what goes to the device, for the log (see TraceLevel)
+    float                           m_tracePeak{ 0.f };
+    uint64_t                        m_traceFrames{ 0 };
+    int                             m_traceState{ -1 };
 };
 
 AudioPlayer::Impl::Impl(IStream* stream, string device, Audio::OutputOptions options)
@@ -1124,15 +1130,26 @@ bool AudioPlayer::Impl::OpenOn(IMMDevice* device)
         const string name = ToUtf8(FriendlyName(device));
         bool ok = false;
 
-        if (m_options.exclusive)
+        // (a device which has refused the exclusive mode isn't asked again: each attempt stops the other apps' streams)
+        const string id = ToUtf8(DeviceId(device));
+
+        if (m_options.exclusive && !Audio::IsExclusiveRefused(id))
         {
             HRESULT reason = S_OK;
-            ok = OpenExclusive(device, reason);
+            bool refused = false;
+            ok = OpenExclusive(device, reason, refused);
 
             if (!ok)
             {
                 spdlog::info("Audio: exclusive mode isn't possible on '{}' for {} ({}), using shared mode",
                     name, Describe(m_format), HrString(reason));
+
+                if (refused)
+                {
+                    spdlog::warn("Audio: '{}' has refused the exclusive mode after Windows had handed it over (which stops the sound "
+                        "of the other apps on it): shared mode on this device from now on", name);
+                    Audio::AddExclusiveRefused(id, name);
+                }
             }
         }
         if (!ok)
@@ -1191,9 +1208,11 @@ bool AudioPlayer::Impl::OpenOn(IMMDevice* device)
     return false;
 }
 
-bool AudioPlayer::Impl::OpenExclusive(IMMDevice* device, HRESULT& reason)
+// refused: the device was asked for an exclusive stream (not only for its formats) and didn't give one
+bool AudioPlayer::Impl::OpenExclusive(IMMDevice* device, HRESULT& reason, bool& refused)
 {
     reason = AUDCLNT_E_UNSUPPORTED_FORMAT;
+    refused = false;
 
     for (const PcmFormat& format : ExclusiveCandidates(m_format))
     {
@@ -1270,14 +1289,19 @@ bool AudioPlayer::Impl::OpenExclusive(IMMDevice* device, HRESULT& reason)
 
                 if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED)
                 {
+                    // (in use by another exclusive stream, or not allowed in the device's properties: nothing
+                    // was taken away from the other apps, and it may work later)
                     return false;
                 }
+                refused = true;
                 continue;
             }
             if (FinishOpen(client, format, true, 0))
             {
+                refused = false;
                 return true;
             }
+            refused = true;
             reason = E_FAIL;
         }
     }
@@ -1606,6 +1630,7 @@ bool AudioPlayer::Impl::Render()
             return false;
         }
         written = Produce(data, frames, padding);
+        TraceLevel(data, written);
 
         hr = m_render->ReleaseBuffer(static_cast<UINT32>(written), 0);
 
@@ -1715,6 +1740,53 @@ void AudioPlayer::Impl::CheckDiscard()
         return;
     }
     m_envelope.BeginFadeOut();
+}
+
+// The log tells what Sonora Play hands to the device, whenever it changes (checked every 2 s): sound, or digital
+// silence (e.g. while the sender is paused). A noise which is heard while the log says "silence" isn't in the stream:
+// it comes from what follows (sound effects of Windows or of another app, the amplifier, the headphones).
+void AudioPlayer::Impl::TraceLevel(const BYTE* data, size_t frames) noexcept
+{
+    const size_t samples = frames * static_cast<size_t>(m_deviceFormat.channels);
+    const size_t sampleBytes = BytesPerSample(m_deviceFormat.type);
+    float chunk[256];
+
+    for (size_t done = 0; done < samples;)
+    {
+        const size_t n = min(samples - done, sizeof(chunk) / sizeof(chunk[0]));
+        ToFloat(data + done * sampleBytes, m_deviceFormat.type, chunk, n);
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            m_tracePeak = max(m_tracePeak, fabs(chunk[i]));
+        }
+        done += n;
+    }
+    m_traceFrames += frames;
+
+    if (m_traceFrames < 2ull * static_cast<uint64_t>(max<uint32_t>(1, m_deviceFormat.sampleRate)))
+    {
+        return;
+    }
+    // (below -80 dBFS: the dither of a 16-bit device, or the tail of a fade)
+    const int state = m_tracePeak <= 0.f ? 0 : (m_tracePeak < 1e-4f ? 1 : 2);
+
+    if (state != m_traceState)
+    {
+        m_traceState = state;
+
+        if (state == 0)
+        {
+            spdlog::info("Audio: the output is digital silence");
+        }
+        else
+        {
+            spdlog::info("Audio: the output {} (peak {:.1f} dBFS)", state == 1 ? "is next to silent" : "has sound",
+                20.0 * log10(static_cast<double>(m_tracePeak)));
+        }
+    }
+    m_tracePeak = 0.f;
+    m_traceFrames = 0;
 }
 
 size_t AudioPlayer::Impl::Produce(BYTE* dst, size_t frames, size_t padding)

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 #include <QFileInfo>
 #include <QString>
@@ -57,6 +58,7 @@ namespace AppSettings
         const char* const KeyLevelOffsetRtp = "LevelOffsetRTP";
         const char* const KeyOutputBufferMs = "OutputBufferMs";
         const char* const KeyOutputExclusive = "OutputExclusive";
+        const char* const KeyOutputExclusiveRefused = "OutputExclusiveRefused";
 
         const char* const KeyEqEnabled = "EqEnabled";
         const char* const KeyEqGains = "EqGains";
@@ -388,6 +390,52 @@ namespace AppSettings
         VariantValue::Key(KeyOutputExclusive).Set(config, exclusive);
     }
 
+    std::map<std::string, std::string> GetExclusiveRefused(const SharedPtr<IValueCollection>& config)
+    {
+        // "id<tab>name", one device in a line
+        std::map<std::string, std::string> result;
+        const string all = TryGetString(config, KeyOutputExclusiveRefused).value_or(string{});
+
+        for (size_t from = 0; from < all.size();)
+        {
+            size_t to = all.find('\n', from);
+
+            if (to == string::npos)
+            {
+                to = all.size();
+            }
+            const string line = all.substr(from, to - from);
+            const size_t tab = line.find('\t');
+            const string id = line.substr(0, tab);
+
+            if (!id.empty())
+            {
+                result[id] = tab == string::npos ? id : line.substr(tab + 1);
+            }
+            from = to + 1;
+        }
+        return result;
+    }
+
+    void SetExclusiveRefused(const SharedPtr<IValueCollection>& config, const std::map<std::string, std::string>& devices)
+    {
+        const auto clean = [](string text)
+        {
+            std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+            return text;
+        };
+        string all;
+
+        for (const auto& [id, name] : devices)
+        {
+            if (!id.empty() && id.find_first_of("\n\r\t") == string::npos)
+            {
+                all += (all.empty() ? "" : "\n") + id + "\t" + clean(name.empty() ? id : name);
+            }
+        }
+        VariantValue::Key(KeyOutputExclusiveRefused).Set(config, all);
+    }
+
     void ApplyOutputOptions(const SharedPtr<IValueCollection>& config) noexcept
     {
         try
@@ -398,6 +446,13 @@ namespace AppSettings
             options.bufferMs = std::clamp(GetLatencyValues(config).deviceBufferMs, MinDeviceBufferMs, MaxDeviceBufferMs);
 
             Audio::SetOutputOptions(options);
+            std::set<string> refused;
+
+            for (const auto& device : GetExclusiveRefused(config))
+            {
+                refused.insert(device.first);
+            }
+            Audio::SetExclusiveRefused(refused);
             spdlog::info("audio output: {} mode, device buffer {} ms", options.exclusive ? "exclusive" : "shared", options.bufferMs);
         }
         catch (const exception& e)
@@ -421,6 +476,14 @@ namespace AppSettings
             { StringID::EQ_PRESET_TREBLE,   -6.f, { 0.f, 0.f, 0.f, 0.f, 0.f, 0.5f, 2.f, 4.f, 5.f, 6.f } },
             { StringID::EQ_PRESET_VOCAL,    -4.f, { -3.f, -2.f, -1.f, 1.f, 3.f, 4.f, 3.f, 1.f, 0.f, -1.f } },
             { StringID::EQ_PRESET_LOUDNESS, -5.f, { 6.f, 4.f, 2.f, 0.f, -1.f, -1.f, 0.f, 2.f, 4.f, 5.f } },
+            { StringID::EQ_PRESET_ROCK,     -4.5f, { 4.5f, 3.5f, 2.f, 0.f, -1.f, -1.f, 0.5f, 2.5f, 3.5f, 4.f } },
+            { StringID::EQ_PRESET_POP,      -3.5f, { -1.f, 0.f, 1.5f, 3.f, 3.5f, 3.f, 1.5f, 0.f, -0.5f, -1.f } },
+            { StringID::EQ_PRESET_ELECTRONIC, -5.f, { 5.f, 4.5f, 2.f, 0.f, -1.5f, 0.f, 1.f, 2.f, 4.f, 4.5f } },
+            { StringID::EQ_PRESET_HIPHOP,   -5.5f, { 5.5f, 5.f, 3.f, 1.5f, -1.f, -1.f, 0.5f, 0.f, 2.f, 3.f } },
+            { StringID::EQ_PRESET_JAZZ,     -3.f, { 3.f, 2.f, 1.f, 1.5f, -1.f, -1.f, 0.f, 1.f, 2.5f, 3.f } },
+            { StringID::EQ_PRESET_CLASSICAL, -3.5f, { 3.f, 2.5f, 2.f, 1.f, 0.f, 0.f, 0.f, 1.5f, 2.5f, 3.5f } },
+            { StringID::EQ_PRESET_ACOUSTIC, -3.5f, { 3.5f, 3.5f, 2.5f, 1.f, 1.5f, 1.5f, 2.5f, 3.f, 2.5f, 1.5f } },
+            { StringID::EQ_PRESET_SPEECH,   -4.f, { -6.f, -4.f, -2.f, 0.f, 2.f, 4.f, 4.f, 3.f, 0.f, -3.f } },
         };
         return presets;
     }

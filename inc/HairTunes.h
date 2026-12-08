@@ -138,6 +138,19 @@ private:
 
     // a packet the queue thread waits for (guarded by m_mtxQueue)
     bool                                    m_gapPending{ false };
+
+    // what happens to the audio, for the log: counted per window of 2 s, logged when it changes
+    void LogAudioState() noexcept;
+
+    std::atomic_uint                        m_statSound{ 0 };       // packets with sound
+    std::atomic_uint                        m_statSilent{ 0 };      // packets of digital silence
+    std::atomic_uint                        m_statUndecodable{ 0 };
+    std::atomic_uint                        m_statFlushed{ 0 };
+    unsigned int                            m_statReceived{ 0 };    // (guarded by m_mtxQueue, as the ones below)
+    unsigned int                            m_statStale{ 0 };
+    int                                     m_statState{ -1 };
+    int64_t                                 m_statVolume{ 0 };
+    std::chrono::steady_clock::time_point   m_statWindow{};
     uint16_t                                m_gapSeq{ 0 };
     std::chrono::steady_clock::time_point   m_gapSince;
     std::chrono::steady_clock::time_point   m_gapLastRequest;

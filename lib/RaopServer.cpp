@@ -342,13 +342,60 @@ bool RaopServer::RemoveClient(const string& remoteAddr) noexcept
 	return false;
 }
 
+void RaopServer::BeginSession(const string& client)
+{
+	bool otherSender = false;
+	{
+		const lock_guard<mutex> guard(m_mtxDacp);
+		otherSender = !m_sessionClient.empty() && m_sessionClient != client;
+		m_sessionClient = client;
+	}
+	if (otherSender && m_raopEvents)
+	{
+		// the previous sender's title, artist and cover don't belong to the new one (it may send none)
+		spdlog::debug("new sender {}: clearing the track info", client);
+		m_raopEvents->OnSetCurrentDmapInfo(DmapInfo{});
+		m_raopEvents->OnSetCurrentImage(nullptr, 0, "NONE"s);
+	}
+}
+
+void RaopServer::OnSenderDetails(const string& /*remoteAddr*/, const string& details)
+{
+	// (printable ASCII only, short: it ends up in a bug report)
+	string clean;
+
+	for (const char c : details)
+	{
+		if (c >= 0x20 && c < 0x7F && clean.size() < 120)
+		{
+			clean += c;
+		}
+	}
+	const lock_guard<mutex> guard(m_mtxDacp);
+	m_senderDetails = move(clean);
+}
+
+string RaopServer::GetSenderDetails() const
+{
+	const lock_guard<mutex> guard(m_mtxDacp);
+	return m_senderDetails;
+}
+
 void RaopServer::OnSessionStarted(const shared_ptr<AirPlay2::Ap2AudioSession>& session)
 {
+	if (session)
+	{
+		BeginSession(session->GetClientID());
+	}
 	shared_ptr<IAudioSession> previous;
 	{
 		const lock_guard<shared_mutex> guard(m_mtxDecoder);
 		previous = move(m_decoder);
 		m_decoder = session;
+
+		// (its own progress comes with its metadata)
+		m_duration = 0;
+		m_position = 0;
 	}
 	if (previous)
 	{
@@ -862,6 +909,54 @@ void RaopServer::Run() noexcept
 							}
 						}
 					}
+					// the log (for bug reports): what a sender asks for, in which order, on which connection
+					// (AirPlay 2 senders come here with the volume and the progress, too; not the track info and the covers:
+					// they come with every track and say nothing about the sound)
+					if (request.method != "OPTIONS"s && request.method != "GET_PARAMETER"s && request.method != "POST"s &&
+						request.method != "GET"s &&
+						(request.method != "SET_PARAMETER"s || ToLower(request.get_header_value("content-type"s)) == "text/parameters"s))
+					{
+						string detail;
+
+						// (what the sender has sent: short and printable ASCII only, the line ends up in a bug report)
+						const auto printable = [](string text)
+						{
+							text.resize(min<size_t>(text.size(), 80));
+
+							for (char& c : text)
+							{
+								if (c < 0x20 || c >= 0x7F)
+								{
+									c = ' ';
+								}
+							}
+							return text;
+						};
+						if (request.connection_closed_request)
+						{
+							detail += " (the connection was closed)"s;
+						}
+						if (request.has_header("RTP-Info"s))
+						{
+							detail += " | "s + printable(request.get_header_value("RTP-Info"s));
+						}
+						if (request.method == "SET_PARAMETER"s)
+						{
+							const string contentType = ToLower(request.get_header_value("content-type"s));
+
+							if (contentType == "text/parameters"s)
+							{
+								// "volume: -20.5", "progress: 1/2/3"
+								detail += " | "s + printable(request.body.substr(0, 80));
+							}
+							else
+							{
+								detail += " | "s + printable(contentType) + ", "s + to_string(request.body.size()) + " bytes"s;
+							}
+						}
+						spdlog::info("RTSP: {} on connection {:04x}{}", printable(request.method),
+							static_cast<unsigned>(reinterpret_cast<uintptr_t>(connectionState.get()) >> 4) & 0xffffu, detail);
+					}
 					if (request.method == "OPTIONS"s)
 					{
 						if (m_airPlay2->IsEnabled())
@@ -1165,6 +1260,11 @@ void RaopServer::Run() noexcept
 						{
 							connectionState->airPlay1Session = true;
 						}
+						// what the sender is: its User-Agent ("AirPlay/770.8.1", "iTunes/12.13 (Windows; ...)")
+						if (const string agent = request.get_header_value("User-Agent"s); !agent.empty())
+						{
+							OnSenderDetails(request.remote_addr, "AirPlay 1, "s + agent);
+						}
 						const string transportRequested = request.get_header_value("transport"s);
 
 						ParseRegEx(transportRequested, "control_port=[\\d]+"s, [&](string s) -> bool
@@ -1213,6 +1313,8 @@ void RaopServer::Run() noexcept
 								spdlog::debug("no DACP-ID");
 							}
 						}
+						BeginSession(request.remote_addr);
+
 						const lock_guard<shared_mutex> guard(m_mtxDecoder);
 
 						if (m_decoder)
@@ -1227,6 +1329,10 @@ void RaopServer::Run() noexcept
 							auto hairTunes = make_shared<HairTunes>(m_config, move(client));
 							assert(!client.IsValid());
 							m_decoder = hairTunes;
+
+							// (its own progress comes with its metadata)
+							m_duration = 0;
+							m_position = 0;
 
 							if (connectionState)
 							{

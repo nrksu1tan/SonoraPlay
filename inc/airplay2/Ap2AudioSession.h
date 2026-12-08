@@ -300,6 +300,10 @@ namespace AirPlay2
         bool                                m_skipNextBlock{ false };
         std::optional<AudioFrame>           m_primer;       // the frame before the start (AAC decoder priming)
         std::optional<uint32_t>             m_resumeRtp;    // after a pause: the first frame which hasn't been heard
+        std::optional<uint32_t>             m_playedRtp;    // after a restart: what has been heard (the start without the
+                                                            // sender's timing doesn't play it again)
+        uint64_t                            m_flushGeneration{ 0 };  // counts the flushes (a frame being played meanwhile is dropped)
+        uint64_t                            m_startGeneration{ 0 };  // m_flushGeneration when the playback started (player)
         bool                                m_fadeIn{ false };
         bool                                m_concealing{ false };
         std::vector<float>                  m_lastBlock;    // end of the last audio written (concealment)

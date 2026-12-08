@@ -73,3 +73,38 @@ TEST(ConnectionInfo, ShortKeepsTheFirstFormat)
     EXPECT_EQ(ConnectionInfo::Short(AirPlay2Aac), QStringLiteral("AirPlay 2 | AAC 44100 Hz, 16-bit, 2 ch -> 44100 Hz 16-bit"));
     EXPECT_EQ(ConnectionInfo::Short(AirPlay1), QStringLiteral("AirPlay 1 (RAOP) | ALAC 44100 Hz, 16-bit, 2 ch (announced)"));
 }
+
+TEST(ConnectionInfo, AirPlay2TellsTheScopeWithItsStreamType)
+{
+    using ConnectionInfo::Scope;
+
+    // (as logged by the app)
+    EXPECT_EQ(ConnectionInfo::SoundScope(QStringLiteral("AirPlay 2 | buffered (TCP) | AAC 48000 Hz, 16-bit, 2 ch (announced) | ChaCha20-Poly1305 | no anchor yet")),
+        Scope::OneApp);
+    EXPECT_EQ(ConnectionInfo::SoundScope(QStringLiteral("AirPlay 2 | realtime (RTP/UDP) | ALAC 44100 Hz, 16-bit, 2 ch -> 44100 Hz 16-bit | ChaCha20-Poly1305 | PTP timing")),
+        Scope::AllSound);
+
+    // (no stream yet)
+    EXPECT_EQ(ConnectionInfo::SoundScope(QStringLiteral("AirPlay 2")), Scope::Unknown);
+    EXPECT_EQ(ConnectionInfo::SoundScope(QStringLiteral("AirPlay 2 | ALAC 44100 Hz, 16-bit, 2 ch")), Scope::Unknown);
+}
+
+TEST(ConnectionInfo, AirPlay1IsAllSoundExceptForAnApp)
+{
+    using ConnectionInfo::Scope;
+    const QString info = QStringLiteral("AirPlay 1 (RAOP) | ALAC 44100 Hz, 16-bit, 2 ch | RTP/UDP | RSA + AES-128 encrypted");
+
+    EXPECT_EQ(ConnectionInfo::SoundScope(info), Scope::AllSound);
+    EXPECT_EQ(ConnectionInfo::SoundScope(info, QStringLiteral("AirPlay 1, AirPlay/770.8.1")), Scope::AllSound);
+    EXPECT_EQ(ConnectionInfo::SoundScope(info, QStringLiteral("AirPlay 1, iTunes/12.13 (Windows; N)")), Scope::OneApp);
+    EXPECT_EQ(ConnectionInfo::SoundScope(info, QStringLiteral("AirPlay 1, Music/1.4 (Macintosh; OS X 14.4)")), Scope::OneApp);
+
+    // (the details of an earlier AirPlay 2 sender say nothing about this stream)
+    EXPECT_EQ(ConnectionInfo::SoundScope(info, QStringLiteral("AirPlay 2, iPhone15,3, iOS 18.1")), Scope::AllSound);
+}
+
+TEST(ConnectionInfo, NoScopeWithoutAConnection)
+{
+    EXPECT_EQ(ConnectionInfo::SoundScope({}), ConnectionInfo::Scope::Unknown);
+    EXPECT_EQ(ConnectionInfo::SoundScope(QStringLiteral("something else | realtime")), ConnectionInfo::Scope::Unknown);
+}

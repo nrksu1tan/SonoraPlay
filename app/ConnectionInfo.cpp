@@ -95,6 +95,45 @@ namespace ConnectionInfo
         return {};
     }
 
+    Scope SoundScope(const QString& info, const QString& senderDetails)
+    {
+        const QStringList parts = info.split(Separator, Qt::SkipEmptyParts);
+
+        if (parts.isEmpty())
+        {
+            return Scope::Unknown;
+        }
+        const QString protocol = parts.front().trimmed();
+
+        if (protocol.startsWith(QStringLiteral("AirPlay 2")))
+        {
+            // "buffered (TCP)" / "realtime (RTP/UDP)"
+            const QString stream = parts.value(1).trimmed();
+
+            if (stream.startsWith(QStringLiteral("buffered")))
+            {
+                return Scope::OneApp;
+            }
+            if (stream.startsWith(QStringLiteral("realtime")))
+            {
+                return Scope::AllSound;
+            }
+            return Scope::Unknown;
+        }
+        if (protocol.startsWith(QStringLiteral("AirPlay 1")))
+        {
+            // "AirPlay 1, iTunes/12.13 (Windows; ...)": the user agent follows the protocol
+            const QString agent = senderDetails.section(QStringLiteral(", "), 1).trimmed();
+
+            if (agent.startsWith(QStringLiteral("iTunes/")) || agent.startsWith(QStringLiteral("Music/")))
+            {
+                return Scope::OneApp;
+            }
+            return Scope::AllSound;
+        }
+        return Scope::Unknown;
+    }
+
     QString Compact(const QString& info)
     {
         const QString protocol = Protocol(info);

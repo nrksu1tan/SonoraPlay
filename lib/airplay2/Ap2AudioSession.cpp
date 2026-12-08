@@ -79,6 +79,10 @@ namespace AirPlay2
         constexpr int64_t RealtimeSyncWaitNs = 2'000'000'000LL;
         // a timestamp jump without timing information from the sender: restart the playback
         constexpr int64_t TimelineJumpNs = 2'000'000'000LL;
+
+        // after a restart without the sender's timing: frames up to this far before the heard position count as heard
+        // (the history holds about 8 s; further back is another timeline, e.g. the next track)
+        constexpr int64_t HeardWindowNs = 30'000'000'000LL;
         constexpr int64_t VolumeCheckNs = 20'000'000;
         constexpr int64_t InactiveNs = 1'000'000'000LL;
 
@@ -793,6 +797,12 @@ namespace AirPlay2
             m_history.clear();
             m_restartPending = true;
             m_anchor.reset();
+
+            // a skip or a seek: the position before it doesn't matter any more (a plain pause and resume
+            // come without an immediate flush), and a frame being played right now is dropped
+            m_resumeRtp.reset();
+            m_playedRtp.reset();
+            ++m_flushGeneration;
         }
         else if (request.untilSeq.has_value())
         {
@@ -833,6 +843,9 @@ namespace AirPlay2
             m_history.clear();
             RecountBufferedBytes();
             m_restartPending = true;
+            m_resumeRtp.reset();
+            m_playedRtp.reset();
+            ++m_flushGeneration;
             m_condSpace.notify_all();
             m_cond.notify_all();
         }
@@ -1387,9 +1400,21 @@ namespace AirPlay2
             {
                 return m_resumeRtp.has_value() && RtpDiff(f.timestamp + static_cast<uint32_t>(FormatOf(f).framesPerPacket), m_resumeRtp.value()) <= 0;
             };
+        // without the sender's timing (local timing, no PTP): frames heard before the restart aren't played again
+        // (a resynchronization, a new device, timestamps which jumped to the next track)
+        const int64_t heardWindow = NsToFrames(HeardWindowNs, rate);
+        const auto played = [&](const AudioFrame& f)
+            {
+                if (skipBeforeAnchor || !m_playedRtp.has_value())
+                {
+                    return false;
+                }
+                const int32_t end = RtpDiff(f.timestamp + static_cast<uint32_t>(FormatOf(f).framesPerPacket), m_playedRtp.value());
+                return end <= 0 && end > -heardWindow;
+            };
         const auto past = [&](const AudioFrame& f)
             {
-                return (skipBeforeAnchor && TsBefore(f.timestamp, m_anchor->rtp)) || heard(f);
+                return (skipBeforeAnchor && TsBefore(f.timestamp, m_anchor->rtp)) || heard(f) || played(f);
             };
         optional<AudioFrame> lastSkipped;
         size_t skipped = 0;
@@ -1499,8 +1524,10 @@ namespace AirPlay2
         }
         // start in sync: the first sample is heard when it's due (or skip what's due already)
         m_audioStarted = true;
+        m_startGeneration = m_flushGeneration;
         m_cursorRtp = startRtp;
         m_resumeRtp.reset();
+        m_playedRtp.reset();
 
         if (gapNs < 0)
         {
@@ -1584,10 +1611,22 @@ namespace AirPlay2
 
             if (!senderTiming && (d > jumpFrames || d < -jumpFrames))
             {
-                // the timestamps jumped and there's no timing from the sender to place them
-                spdlog::info("AirPlay2: the stream's timestamps jumped by {} frames: restarting", d);
-                m_restartPending = true;
-                return;
+                // The timestamps jumped (e.g. the next track on a new timeline) and there's no timing from the sender
+                // to place them: the playback goes on seamlessly with the new timeline. (A restart would drop what's
+                // in the output and play it again, and again at the same jump.)
+                spdlog::info("AirPlay2: the stream's timestamps jumped by {} frames: continuing on the new timeline", d);
+
+                if (m_anchor.has_value())
+                {
+                    // (the local anchor moves along: the schedule stays the same)
+                    m_anchor->rtp += static_cast<uint32_t>(d);
+                }
+                m_cursorRtp = f.timestamp;
+
+                // the frames of the old timeline are never needed again
+                m_history.clear();
+                RecountBufferedBytes();
+                continue;
             }
             if (d + FormatOf(f).framesPerPacket <= 0)
             {
@@ -1649,10 +1688,17 @@ namespace AirPlay2
         m_queue.pop_front();
         m_condSpace.notify_all();
 
+        const uint64_t flushGeneration = m_flushGeneration;
         lock.unlock();
         PlayFrame(frame, -d);
         lock.lock();
 
+        if (flushGeneration != m_flushGeneration)
+        {
+            // flushed while it was played: it belongs to the old position (the flush has recounted the bytes
+            // without it), it mustn't come back with the history
+            return;
+        }
         m_history.emplace_back(move(frame));
         TrimHistory();
     }
@@ -1673,6 +1719,11 @@ namespace AirPlay2
                     // pause, flush, seek, resynchronization: what's in the output is dropped at once
                     m_restartPending = false;
 
+                    // (not after a flush: that's a new position)
+                    if (m_audioStarted && m_startGeneration == m_flushGeneration)
+                    {
+                        m_playedRtp = HeardPosition();
+                    }
                     if (m_pcm)
                     {
                         lock.unlock();
@@ -1685,6 +1736,8 @@ namespace AirPlay2
                 }
                 if (m_pcm)
                 {
+                    const bool started = m_audioStarted && m_startGeneration == m_flushGeneration;
+                    const uint32_t cursor = m_cursorRtp;
                     lock.unlock();
                     const bool alive = CheckOutput();
 
@@ -1697,6 +1750,11 @@ namespace AirPlay2
 
                     if (!alive)
                     {
+                        if (started)
+                        {
+                            // (what was in the failed device is lost: close enough)
+                            m_playedRtp = cursor;
+                        }
                         RequeueHistory();
                         m_cond.wait_for(lock, 1s);
                         continue;

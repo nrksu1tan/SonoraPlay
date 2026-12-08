@@ -39,6 +39,11 @@ namespace Detail
 
         void ClearState() noexcept;
 
+        // for a display, after Snap(): the gain of the bands at a frequency, and the level applied to everything
+        // (preamp and automatic headroom), both in dB
+        double ResponseDb(double frequencyHz) const noexcept;
+        double LevelDb() const noexcept;
+
     private:
         void UpdateFilters() noexcept;
         double PeakResponseDb() const noexcept;

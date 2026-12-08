@@ -69,6 +69,9 @@ public:
 	std::string GetConnectionInfo() const noexcept;
 	bool IsPlaying() const noexcept;
 
+	// what the last sender is (model, system, AirPlay version: no name, no address), for bug reports; empty: unknown
+	std::string GetSenderDetails() const;
+
 	static int SendDacpCommand(const DacpID& dacpID, const std::string& cmd) noexcept;
 
 	// remote control of an AirPlay 2 sender ("playpause", "nextitem", "volumeup", ...)
@@ -87,10 +90,14 @@ protected:
 	void OnSessionEnded(const std::shared_ptr<AirPlay2::Ap2AudioSession>& session) override;
 	void OnDacp(const std::string& dacpID, const std::string& activeRemote, const std::string& remoteAddr) override;
 	void OnRemoteControl(const std::string& remoteAddr, bool available) override;
+	void OnSenderDetails(const std::string& remoteAddr, const std::string& details) override;
 
 private:
 	SharedPtr<IValueCollection> GetClient(const std::string& remoteAddr, bool create);
 	bool RemoveClient(const std::string& remoteAddr) noexcept;
+
+	// a new session (AirPlay 1 or 2) of a sender: the track info of another sender is cleared
+	void BeginSession(const std::string& client);
 
 public:
 	const bool								m_metaInfo;
@@ -106,8 +113,10 @@ private:
 	mutable std::shared_mutex				m_mtxDecoder;
 	std::mutex								m_mtxRequest;	// serializes the RTSP request handling
 	const std::unique_ptr<AirPlay2::Service> m_airPlay2;
-	std::mutex								m_mtxDacp;		// guards m_lastDacp
+	mutable std::mutex						m_mtxDacp;		// guards m_lastDacp, m_sessionClient, m_senderDetails
 	std::string								m_lastDacp;
+	std::string								m_sessionClient;	// the sender of the last session
+	std::string								m_senderDetails;	// what it is (see GetSenderDetails), guarded by m_mtxDacp
 	std::atomic_bool						m_serviceDisabled;
 	const SharedPtr<IValueCollection>  		m_clients;
 	IRaopEvents* const						m_raopEvents;

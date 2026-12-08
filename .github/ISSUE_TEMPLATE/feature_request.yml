@@ -1,0 +1,11 @@
+name: Idea
+description: Suggest something Sonora Play should learn
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Sonora Play to do?
+      description: Describe the idea and what you'd use it for.
+    validations:
+      required: true

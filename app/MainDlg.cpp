@@ -20,6 +20,7 @@
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QFileInfo>
+#include <QSysInfo>
 #include <QElapsedTimer>
 #include <QLayout>
 #include <QScopeGuard>
@@ -39,18 +40,24 @@
 #include "audio/PlaySound.h"
 #include "AppInfo.h"
 #include "AppSettings.h"
+#include "BugReportDlg.h"
+#include "CrashHandler.h"
+#include "Diagnostics.h"
 #include "ConnectionInfo.h"
 #include "MiniPlayerPolicy.h"
 #include "SettingsDlg.h"
 #include "Volume.h"
 #include "UpdateChecker.h"
+#include "Updater.h"
 #include "ui/AppIcon.h"
 #include "ui/Controls.h"
 #include "ui/Icons.h"
 #include "ui/MiniPlayer.h"
+#include "ui/NoticeBar.h"
 #include "ui/Style.h"
 #include "ui/Theme.h"
 #include "ui/TurntableView.h"
+#include "ui/UpdateBanner.h"
 #include <time.h>
 #include <algorithm>
 #include <cstring>
@@ -85,23 +92,6 @@ public:
             {
                 // queued to the GUI thread
                 emit m_dlg->ActivateWindow();
-            }
-        }
-        catch (...)
-        {
-        }
-    }
-
-    void OpenUrl(const QString& url) noexcept
-    {
-        try
-        {
-            const lock_guard<mutex> guard(m_mtx);
-
-            if (m_dlg)
-            {
-                // queued to the GUI thread
-                emit m_dlg->OpenUrl(url);
             }
         }
         catch (...)
@@ -187,69 +177,113 @@ MainDlg::MainDlg(QApplication* app,
     {
         // connect to global instance object
         // (the name of ShairportQt: see InstanceInfo)
-        const auto instanceName = string(AppInfo::LegacyName) + "_"s + EncodeToHex(VariantValue::Key("HWaddress").Get<vector<uint8_t>>(config), true);
+        const auto identity = EncodeToHex(VariantValue::Key("HWaddress").Get<vector<uint8_t>>(config), true);
+        const auto instanceName = string(AppInfo::LegacyName) + "_"s + identity;
         m_instance = new QSharedMemory(instanceName.c_str(), this);
+        m_instanceGuard = make_unique<InstanceGuard>(L"SonoraPlay_Instance_"s + wstring(identity.begin(), identity.end()));
 
-        if (m_instance->attach())
+        // Is there a running instance which holds the shared memory? It's told to show its window.
+        enum class Running { No, Told, Silent };
+
+        const auto tellRunning = [&]() -> Running
         {
-            // double attach/detach-sequence in order to release
-            // orphaned shared memory objects
+            if (!m_instance->attach())
+            {
+                return Running::No;
+            }
+            spdlog::debug("successfully attached to instance memory: {}", instanceName);
+            const uint16_t* port = static_cast<const uint16_t*>(m_instance->constData());
+
+            if (!port)
+            {
+                spdlog::error("failed to get memory-data");
+                m_instance->detach();
+                return Running::Silent;
+            }
+            // (the memory of ShairportQt has room for the port only: the rest of its page is zero)
+            const bool isSonoraPlay = m_instance->size() >= static_cast<qsizetype>(sizeof(InstanceInfo)) &&
+                memcmp(static_cast<const InstanceInfo*>(m_instance->constData())->marker, InstanceMarker, sizeof(InstanceMarker)) == 0;
+            const uint16_t runningPort = *port;
             m_instance->detach();
 
-            if (m_instance->attach())
+            if (!runningPort)
             {
-                spdlog::debug("successfully attached to instance memory: {}", instanceName);
-                const uint16_t* port = static_cast<const uint16_t*>(m_instance->constData());
-
-                // (the memory of ShairportQt has room for the port only: the rest of its page is zero)
-                const bool isSonoraPlay = port && m_instance->size() >= static_cast<qsizetype>(sizeof(InstanceInfo)) &&
-                    memcmp(static_cast<const InstanceInfo*>(m_instance->constData())->marker, InstanceMarker, sizeof(InstanceMarker)) == 0;
-
-                if (port && !isSonoraPlay)
-                {
-                    // ShairportQt is running with the same AirPlay identity: two receivers with the same identity
-                    // confuse the senders, and the settings would be overwritten by each other
-                    spdlog::warn("{} is running with the same AirPlay identity", AppInfo::LegacyName);
-                    m_instance->detach();
-
-                    if (!m_startInBackground)
-                    {
-                        ShowMessageBox(m_config, StringID::LEGACY_INSTANCE_RUNNING, nullptr, MsgBoxType::Warning);
-                    }
-                    throw runtime_error("main instance notified");
-                }
-                if (port && m_startInBackground)
-                {
-                    // e.g. the autostart, while Sonora Play is running already: nothing to do
-                    spdlog::info("already running: {} on Port: {}", instanceName, *port);
-                    m_instance->detach();
-                    throw runtime_error("main instance notified");
-                }
-                if (port)
-                {
-                    RtpEndpoint notifier;
-
-                    if (notifier.SendTo("show", 4, *port))
-                    {
-                        // we've notified the main instance successfully -> terminate this instance
-                        spdlog::info("successfully signaled 'show' to instance memory: {} on Port: {}", instanceName, *port);
-                        m_instance->detach();
-                        throw runtime_error("main instance notified");
-                    }
-                    else
-                    {
-                        spdlog::error("failed to send 'show'");
-                    }
-                }
-                else
-                {
-                    spdlog::error("failed to get memory-data");
-                }
-                if (!m_instance->detach())
-                {
-                    assert(false);
-                }
+                // (it has created the memory this moment, its port isn't written yet)
+                return Running::Silent;
             }
+            if (!isSonoraPlay)
+            {
+                // ShairportQt is running with the same AirPlay identity: two receivers with the same identity
+                // confuse the senders, and the settings would be overwritten by each other
+                spdlog::warn("{} is running with the same AirPlay identity", AppInfo::LegacyName);
+
+                if (!m_startInBackground)
+                {
+                    ShowMessageBox(m_config, StringID::LEGACY_INSTANCE_RUNNING, nullptr, MsgBoxType::Warning);
+                }
+                return Running::Told;
+            }
+            if (m_startInBackground)
+            {
+                // e.g. the autostart, while Sonora Play is running already: nothing to do
+                spdlog::info("already running: {} on Port: {}", instanceName, runningPort);
+                return Running::Told;
+            }
+            // (this process has just been started by the user: it may hand the foreground over)
+            ::AllowSetForegroundWindow(ASFW_ANY);
+            RtpEndpoint notifier;
+
+            if (notifier.SendTo("show", 4, runningPort))
+            {
+                // we've notified the main instance successfully -> terminate this instance
+                spdlog::info("successfully signaled 'show' to instance memory: {} on Port: {}", instanceName, runningPort);
+                return Running::Told;
+            }
+            spdlog::error("failed to send 'show'");
+            return Running::Silent;
+        };
+
+        // Only the owner of the guard goes on. Another instance without the shared memory is just starting or it's
+        // closing (which takes a few seconds): this one waits for it, it never runs next to it.
+        QElapsedTimer waited;
+        waited.start();
+
+        for (unsigned long wait = 0;; wait = 250)
+        {
+            const bool owner = m_instanceGuard->Acquire(wait);
+            const Running running = tellRunning();
+
+            if (running == Running::Told)
+            {
+                throw runtime_error("main instance notified");
+            }
+            if (owner && running == Running::No)
+            {
+                break;
+            }
+            if (waited.elapsed() >= 15000)
+            {
+                spdlog::warn("another instance is running, but it doesn't respond: giving up");
+
+                if (!m_startInBackground)
+                {
+                    ShowMessageBox(m_config, StringID::INSTANCE_NOT_RESPONDING, nullptr, MsgBoxType::Warning);
+                }
+                throw runtime_error("main instance notified");
+            }
+            if (owner)
+            {
+                // (an instance without the guard, which doesn't take the command: once more in a moment)
+                this_thread::sleep_for(250ms);
+            }
+            else if (wait == 0)
+            {
+                spdlog::info("another instance is starting or closing: waiting for it");
+            }
+        }
+        if (waited.elapsed() >= 250)
+        {
+            spdlog::info("the other instance has ended after {} ms", waited.elapsed());
         }
         if (m_instance->create(sizeof(InstanceInfo)))
         {
@@ -268,6 +302,15 @@ MainDlg::MainDlg(QApplication* app,
         }
     }
     spdlog::info("DnsSD uses Bonjour: {}", m_dnsSD->UsesAppleBonjour() ? "yes" : "no");
+
+    // a device which refuses the exclusive mode (told on an audio thread): remembered in the settings
+    Audio::SetExclusiveRefusedHandler([this](const string& deviceId, const string& deviceName)
+        {
+            QMetaObject::invokeMethod(this, [this, id = QString::fromStdString(deviceId), name = QString::fromStdString(deviceName)]()
+                {
+                    OnExclusiveRefused(id, name);
+                }, Qt::QueuedConnection);
+        });
 
     // the album art without a sender (Windows media overlay): the app icon
     m_logoPng = EncodePng(ui::AppIcon::Render(256));
@@ -291,6 +334,14 @@ MainDlg::MainDlg(QApplication* app,
     connect(this, &MainDlg::Quit, this, &MainDlg::OnQuit);
     connect(this, &MainDlg::UpdateCheckFinished, this, &MainDlg::OnUpdateCheckFinished);
     connect(this, &MainDlg::OpenUrl, this, &MainDlg::OnOpenUrl);
+    connect(this, &MainDlg::UpdateDownloaded, this, &MainDlg::OnUpdateDownloaded, Qt::QueuedConnection);
+    connect(this, &MainDlg::UpdateProgress, this, [this](qint64 received, qint64 total)
+        {
+            if (m_updateBanner && m_updateBanner->GetMode() == ui::UpdateBanner::Mode::Downloading)
+            {
+                m_updateBanner->SetProgress(total > 0 ? std::optional<qreal>(static_cast<qreal>(received) / total) : std::nullopt);
+            }
+        }, Qt::QueuedConnection);
 
     // shut down properly, also if the event loop is left without closing the dialog (e.g. at session end)
     connect(m_app, &QCoreApplication::aboutToQuit, this, [this]() { Shutdown(); });
@@ -319,7 +370,79 @@ MainDlg::MainDlg(QApplication* app,
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
-    mainLayout->addWidget(m_view);
+
+    // the notice (a crash last time, a network problem): above the turntable, only when there is one
+    m_noticeFrame = new QWidget(this);
+    {
+        auto* frameLayout = new QVBoxLayout(m_noticeFrame);
+        frameLayout->setContentsMargins(16, 12, 16, 0);
+        m_notice = new ui::NoticeBar(m_noticeFrame);
+        m_notice->SetCloseText(GetString(StringID::NOTICE_CLOSE));
+        frameLayout->addWidget(m_notice);
+        m_noticeFrame->setVisible(false);
+        connect(m_notice, &ui::NoticeBar::ActionClicked, this, [this]()
+            {
+                if (!m_lastCrash.isEmpty())
+                {
+                    ReportProblem(std::exchange(m_lastCrash, QString{}));
+                }
+                else if (NetworkCheck::Result::CanFix(m_networkResult.MainProblem()))
+                {
+                    FixNetwork();
+                }
+                UpdateNotice();
+            });
+        connect(m_notice, &ui::NoticeBar::Closed, this, [this]()
+            {
+                if (!m_lastCrash.isEmpty())
+                {
+                    m_lastCrash.clear();
+                }
+                else if (!m_infoNotice.isEmpty())
+                {
+                    m_infoNotice.clear();
+                }
+                else
+                {
+                    // (until another problem comes up)
+                    m_dismissedProblem = m_networkResult.MainProblem();
+                }
+                UpdateNotice();
+            });
+    }
+    mainLayout->addWidget(m_noticeFrame);
+    mainLayout->addWidget(m_view, 1);
+
+    // a paused sender is shown for half an hour at most
+    m_heldTimer = new QTimer(this);
+    m_heldTimer->setSingleShot(true);
+    m_heldTimer->setInterval(30 * 60 * 1000);
+    connect(m_heldTimer, &QTimer::timeout, this, [this]()
+        {
+            if (!m_heldClient.isEmpty() && m_connectedClient.isEmpty())
+            {
+                spdlog::info("the paused sender hasn't come back for half an hour: its track is cleared");
+                ClearSession();
+            }
+        });
+
+    m_infoNoticeTimer = new QTimer(this);
+    m_infoNoticeTimer->setSingleShot(true);
+    m_infoNoticeTimer->setInterval(10000);
+    connect(m_infoNoticeTimer, &QTimer::timeout, this, [this]()
+        {
+            m_infoNotice.clear();
+            UpdateNotice();
+        });
+
+    // the network: checked every minute (not while a sender is connected: then it works)
+    m_networkTimer = new QTimer(this);
+    m_networkTimer->setInterval(60000);
+    connect(m_networkTimer, &QTimer::timeout, this, &MainDlg::StartNetworkCheck);
+
+    m_fixTimer = new QTimer(this);
+    m_fixTimer->setInterval(500);
+    connect(m_fixTimer, &QTimer::timeout, this, &MainDlg::CheckNetworkFix);
 
     setMinimumSize(m_view->minimumSizeHint());
     resize(m_view->sizeHint());
@@ -355,7 +478,27 @@ MainDlg::MainDlg(QApplication* app,
     try
     {
         // look for new releases (called on the checker's thread)
-        m_updateChecker = make_unique<UpdateChecker>(AppInfo::Version, [this](const UpdateChecker::Result& result)
+        // (SONORAPLAY_TEST_VERSION=1.0.0 pretends an older version: to test the update, see docs/RELEASING.md)
+        string currentVersion = AppInfo::Version;
+        const QString testVersion = qEnvironmentVariable("SONORAPLAY_TEST_VERSION");
+
+        if (!testVersion.isEmpty() && Updater::IsValidVersion(testVersion.toStdString()))
+        {
+            currentVersion = testVersion.toStdString();
+            spdlog::warn("update: pretending version {}", currentVersion);
+        }
+        m_updater = make_unique<Updater>(
+            [this](int64_t received, int64_t total)
+            {
+                emit UpdateProgress(received, total);
+            },
+            [this](Updater::Result result, const Updater::Package& package)
+            {
+                emit UpdateDownloaded(static_cast<int>(result), QString::fromStdWString(package.path),
+                    QString::fromStdString(package.version), static_cast<int>(package.kind), QString::fromStdString(package.sha256));
+            });
+
+        m_updateChecker = make_unique<UpdateChecker>(currentVersion, [this](const UpdateChecker::Result& result)
             {
                 emit UpdateCheckFinished(static_cast<int>(result.status), QString::fromStdString(result.latestVersion),
                     QString::fromStdString(result.releaseUrl), result.manual);
@@ -420,11 +563,64 @@ void MainDlg::Shutdown() noexcept
 
     spdlog::info("Main Dialog: shutting down");
 
+    Audio::SetExclusiveRefusedHandler(nullptr);
+
+    // No more commands of a second start: without the shared memory it waits until this instance has ended
+    // (the guard is still owned) and then runs itself, instead of telling a closing instance to show its window.
+    try
+    {
+        m_instanceEndpoint.reset();
+
+        if (m_instance && m_instance->isAttached())
+        {
+            if (!m_instance->detach())
+            {
+                throw runtime_error("detach returned 'false'");
+            }
+            spdlog::debug("successfully detached from instance memory");
+        }
+    }
+    catch (const exception& e)
+    {
+        spdlog::error("failed to detach from instance memory: {}", e.what());
+    }
+
     // no more release checks (cancels a running request)
     if (m_updateChecker)
     {
         m_updateChecker->Stop();
     }
+    if (m_updater)
+    {
+        m_updater->Cancel();
+    }
+    if (m_updateIdleTimer)
+    {
+        m_updateIdleTimer->stop();
+    }
+    Updater::CloseProcess(m_setupProcess);
+    delete m_updateBanner.data();
+
+    // the network check (it takes a moment at most), the fix (keeps running elevated, it's just not watched any more)
+    if (m_networkTimer)
+    {
+        m_networkTimer->stop();
+    }
+    if (m_fixTimer)
+    {
+        m_fixTimer->stop();
+    }
+    try
+    {
+        if (m_networkCheck.valid())
+        {
+            m_networkCheck.wait();
+        }
+    }
+    catch (...)
+    {
+    }
+    Updater::CloseProcess(m_fixProcess);
 
     // (a top-level window without a parent)
     delete m_miniPlayer.data();
@@ -567,27 +763,6 @@ void MainDlg::Shutdown() noexcept
     {
     }
 
-    try
-    {
-        m_instanceEndpoint.reset();
-
-        if (m_instance && m_instance->isAttached())
-        {
-            if (!m_instance->detach())
-            {
-                throw runtime_error("detach returned 'false'");
-            }
-            else
-            {
-                spdlog::debug("successfully detached from instance memory");
-            }
-        }
-    }
-    catch (const exception& e)
-    {
-        spdlog::error("failed to detach from instance memory: {}", e.what());
-    }
-
     // anything changed meanwhile (e.g. the volume)?
     PersistSettings();
 }
@@ -646,7 +821,6 @@ void MainDlg::RunScheduler() noexcept
         uint64_t        progressState   = 0;
         int             previousPos     = 0;
         bool            hasPlayingState = false;
-        bool            hasSession      = false;
 
         unique_lock<mutex> sync(m_mtx);
 
@@ -694,13 +868,6 @@ void MainDlg::RunScheduler() noexcept
                             emit SetConnectionInfo(QString::fromStdString(raopServer->GetConnectionInfo()));
                             progressState = 0;
 
-                            if (!hasSession)
-                            {
-                                // a sender is connected: its track info goes to the media overlay
-                                hasSession = true;
-                                m_multimediaStateReceiver->OnUpdateSessionState(true);
-                            }
-
                             if (raopServer->IsPlaying())
                             {
                                 if (!hasPlayingState)
@@ -726,30 +893,16 @@ void MainDlg::RunScheduler() noexcept
                     else if (progressState++ == 1)
                     {
                         // When we get here ... there is non RAOP client connected.
-                        // Just empty the GUI.
+                        // (OnProgressInfo decides about the track: it stays while the sender can be resumed from here)
                         try
                         {
-                            // empty the progress info
-                            emit SetProgressInfo(0, 0, emptyString);
-                            emit SetConnectionInfo(emptyString);
-
-                            // empty the title info
-                            emit ShowDmapInfo(emptyString, emptyString, emptyString);
-                            
-                            // show the default logo
-                            emit ShowAdArt();
-
                             if (hasPlayingState)
                             {
                                 hasPlayingState = false;
-                                SetPlayState(false);
+                                emit SetPlayState(false);
                             }
-                            if (hasSession)
-                            {
-                                // the sender has gone: clear the media overlay
-                                hasSession = false;
-                                m_multimediaStateReceiver->OnUpdateSessionState(false);
-                            }
+                            emit SetProgressInfo(0, 0, emptyString);
+                            emit SetConnectionInfo(emptyString);
                         }
                         catch (...)
                         {
@@ -874,7 +1027,7 @@ void MainDlg::CreateTurntableView()
     //
     connect(m_view->PreviousButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("previtem"s); });
     connect(m_view->NextButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("nextitem"s); });
-    connect(m_view->PlayPauseButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("playpause"s); });
+    connect(m_view->PlayPauseButton(), &QAbstractButton::clicked, this, &MainDlg::OnPlayPauseClicked);
     connect(m_view->SoundButton(), &QAbstractButton::clicked, this, &MainDlg::OnSound);
     connect(m_view->SettingsButton(), &QAbstractButton::clicked, this, &MainDlg::OnOptions);
     connect(m_view->MiniPlayerButton(), &QAbstractButton::clicked, this, &MainDlg::OnMiniPlayer);
@@ -909,7 +1062,7 @@ void MainDlg::CreateMiniPlayer()
 
     connect(m_miniPlayer->PreviousButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("previtem"s); });
     connect(m_miniPlayer->NextButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("nextitem"s); });
-    connect(m_miniPlayer->PlayPauseButton(), &QAbstractButton::clicked, this, [this]() { SendDacpCommand("playpause"s); });
+    connect(m_miniPlayer->PlayPauseButton(), &QAbstractButton::clicked, this, &MainDlg::OnPlayPauseClicked);
 
     // back to the main window
     connect(m_miniPlayer, &ui::MiniPlayer::OpenRequested, this, [this]()
@@ -950,6 +1103,28 @@ void MainDlg::CreateMiniPlayer()
     // its native window now: it appears at once later
     m_miniPlayer->ensurePolished();
     (void)m_miniPlayer->winId();
+
+    m_miniPlayerWatch = new QTimer(this);
+    m_miniPlayerWatch->setInterval(2000);
+    connect(m_miniPlayerWatch, &QTimer::timeout, this, &MainDlg::KeepMiniPlayerOnScreen);
+    m_miniPlayerWatch->start();
+}
+
+// GUI thread: Windows may hide or minimize the mini player behind Qt's back (e.g. "Show desktop"): it's shown again
+void MainDlg::KeepMiniPlayerOnScreen()
+{
+    if (!m_miniPlayer || !m_miniPlayer->isVisible() || m_dialogClosed)
+    {
+        return;
+    }
+    const HWND hwnd = reinterpret_cast<HWND>(m_miniPlayer->winId());
+
+    if (::IsIconic(hwnd) || !::IsWindowVisible(hwnd))
+    {
+        spdlog::debug("the mini player has been hidden by Windows: shown again");
+        ::ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        ::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 bool MainDlg::IsMiniPlayerEnabled() const
@@ -971,7 +1146,7 @@ void MainDlg::UpdateMiniPlayer()
     state.mode = static_cast<MiniPlayerPolicy::Mode>(std::clamp(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0), 0, 2));
     state.requested = m_miniPlayerManual;
     state.dismissed = m_miniPlayerDismissed;
-    state.session = !m_connectedClient.isEmpty();
+    state.session = !ShownClient().isEmpty();
     state.mainHidden = m_isHidden || isMinimized() || !isVisible();
 
     const bool show = MiniPlayerPolicy::ShouldShow(state);
@@ -1042,6 +1217,7 @@ void MainDlg::CreateMoreMenu()
     add(ui::Glyph::MinimizeToTray, GetString(StringID::MENU_MINIMIZE), { QKeySequence(Qt::CTRL | Qt::Key_M) }, &MainDlg::Minimize);
     add(ui::Glyph::Update, GetString(StringID::MENU_CHECK_UPDATES), {}, &MainDlg::OnCheckForUpdates);
     add(ui::Glyph::InfoCircle, GetString(StringID::MENU_ABOUT), { QKeySequence(Qt::Key_F1) }, &MainDlg::OnAbout);
+    add(ui::Glyph::Warning, GetString(StringID::REPORT_PROBLEM), {}, &MainDlg::OnReportProblem);
     m_moreMenu->addSeparator();
 
     // (Ctrl+Q is shown in the menu, Ctrl+F4 and Ctrl+W work as before)
@@ -1132,15 +1308,19 @@ void MainDlg::UpdateStatus()
     }
     using Status = ui::TurntableView::Status;
 
-    if (!m_connectedClient.isEmpty())
+    if (const QString client = ShownClient(); !client.isEmpty())
     {
         if (m_isPlaying)
         {
-            m_view->SetStatus(Status::Playing, GetString(StringID::STATUS_PLAYING_FROM).arg(m_connectedClient));
+            m_view->SetStatus(Status::Playing, GetString(StringID::STATUS_PLAYING_FROM).arg(client));
+        }
+        else if (IsPaused())
+        {
+            m_view->SetStatus(Status::Connected, GetString(StringID::STATUS_PAUSED) + QStringLiteral(" \u00B7 ") + client);
         }
         else
         {
-            m_view->SetStatus(Status::Connected, GetString(StringID::STATUS_CONNECTED) + m_connectedClient);
+            m_view->SetStatus(Status::Connected, GetString(StringID::STATUS_CONNECTED) + client);
         }
         return;
     }
@@ -1162,6 +1342,49 @@ void MainDlg::UpdateStatus()
     {
         m_view->SetStatus(Status::Error, QString::fromStdWString(ErrorToString(raopServer->GetErrorCode())));
     }
+}
+
+// GUI thread: the sender shown, connected or paused with its session ended (empty: none)
+QString MainDlg::ShownClient() const
+{
+    return !m_connectedClient.isEmpty() ? m_connectedClient : m_heldClient;
+}
+
+// GUI thread: paused, i.e. the sender has played and can play on (not: connected, but nothing has played yet)
+bool MainDlg::IsPaused() const
+{
+    return !m_isPlaying && (!m_heldClient.isEmpty() || (!m_connectedClient.isEmpty() && m_playedInSession));
+}
+
+// GUI thread: no sender to show any more
+void MainDlg::ClearSession()
+{
+    if (m_heldTimer)
+    {
+        m_heldTimer->stop();
+    }
+    m_heldClient.clear();
+    m_playedInSession = false;
+    m_expectedPlaying.reset();
+
+    m_labelTotalTimeTitleInfo->SetValue(0, 0);
+    m_view->SetProgress(0, 0, TimeLabel::undefinedTimeLabel);
+    m_view->SetSession(!m_connectedClient.isEmpty());
+
+    if (m_miniPlayer)
+    {
+        m_miniPlayer->SetSession(!m_connectedClient.isEmpty());
+        m_miniPlayer->SetProgress(std::nullopt);
+    }
+    // the sender has gone: no stale track info in the window, the mini player and the media overlay
+    m_multimediaStateReceiver->OnUpdateSessionState(false);
+    OnDmapInfo({}, {}, {});
+    OnShowAdArt();
+
+    UpdateStatus();
+    UpdateVolumeLevel();
+    UpdatePlayPauseGlyphs(m_remoteControlAvailable);
+    UpdateMiniPlayer();
 }
 
 // GUI thread: the track (or the sender, without track info) and the album art, in the window and the mini player
@@ -1189,7 +1412,7 @@ void MainDlg::UpdateNowPlaying()
     }
     else
     {
-        title = m_connectedClient.isEmpty() ? QStringLiteral("AirPlay") : m_connectedClient;
+        title = ShownClient().isEmpty() ? QStringLiteral("AirPlay") : ShownClient();
     }
     const QImage art = metaInfo ? m_currentArt : QImage{};
 
@@ -1200,7 +1423,9 @@ void MainDlg::UpdateNowPlaying()
     }
     if (m_miniPlayer)
     {
-        if (m_connectedClient.isEmpty())
+        const QString client = ShownClient();
+
+        if (client.isEmpty())
         {
             m_miniPlayer->SetTrack(GetString(StringID::NOW_PLAYING_WAITING), QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config)));
         }
@@ -1208,9 +1433,15 @@ void MainDlg::UpdateNowPlaying()
         {
             QString subtitle = !artist.isEmpty() ? artist : album;
 
-            if (subtitle.isEmpty() && title != m_connectedClient)
+            if (subtitle.isEmpty() && title != client)
             {
-                subtitle = m_connectedClient;
+                subtitle = client;
+            }
+            if (IsPaused())
+            {
+                // "Paused · Artist": at a glance, without the window
+                subtitle = subtitle.isEmpty() ? GetString(StringID::STATUS_PAUSED) :
+                    GetString(StringID::STATUS_PAUSED) + QStringLiteral(" \u00B7 ") + subtitle;
             }
             m_miniPlayer->SetTrack(title, subtitle);
         }
@@ -1324,6 +1555,20 @@ void MainDlg::ConfigureSystemTray()
                 });
 
             trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::MiniPlayer), GetString(StringID::BUTTON_MINI_PLAYER), this, &MainDlg::OnMiniPlayer);
+
+            // (shown once an update is ready)
+            m_trayUpdateAction = trayIconMenu->addAction(ui::Icons::Icon(ui::Glyph::Update), QString{}, this, [this]()
+                {
+                    if (m_updatePending)
+                    {
+                        FinishUpdate();
+                    }
+                    else
+                    {
+                        StartUpdate(m_updateVersion);
+                    }
+                });
+            m_trayUpdateAction->setVisible(false);
 
             if (QSystemTrayIcon::supportsMessages())
             {
@@ -1479,12 +1724,14 @@ QString MainDlg::GetString(int id) const
 
 // Queues a remote command: returns immediately, the commands are sent in order on m_dacpCommandQueue.
 // (May be called on any thread, e.g. the keyboard hook thread or a SMTC event thread.)
-void MainDlg::SendDacpCommand(const string& cmd)
+void MainDlg::SendDacpCommand(const string& cmd, const char* source)
 {
     if (m_dialogClosed)
     {
         return;
     }
+    // (who pauses the music: the user in the window, a key, or Windows on behalf of another app)
+    spdlog::info("Remote command to the sender: {} (asked by {})", cmd, source ? source : "?");
 
     // don't let the commands pile up, if the sender doesn't respond
     if (m_dacpCommandQueue.size() >= 8)
@@ -2044,7 +2291,63 @@ void MainDlg::OnUpdateMMState()
     {
         m_miniPlayer->SetRemoteControlAvailable(enabled);
     }
+    // (e.g. the sender's remote control has been found while music already plays)
+    UpdatePlayPauseGlyphs(enabled);
     m_multimediaStateReceiver->OnUpdateMMState(enabled);
+
+    if (!enabled && !m_heldClient.isEmpty())
+    {
+        // the paused sender can't be resumed from here any more
+        spdlog::debug("{} can't be resumed from here any more", m_heldClient.toStdString());
+        ClearSession();
+    }
+}
+
+// "Pause" only while something plays and the sender can be controlled, otherwise "Play" (window and mini player alike)
+void MainDlg::UpdatePlayPauseGlyphs(bool remoteControl)
+{
+    // (just clicked: what the sender is about to do, until it does or 3 seconds have passed)
+    if (m_expectedPlaying && m_expectedPlayingDeadline.hasExpired())
+    {
+        m_expectedPlaying.reset();
+    }
+    const bool playing = m_expectedPlaying.value_or(m_isPlaying);
+    const ui::Glyph glyph = remoteControl && playing ? ui::Glyph::Pause : ui::Glyph::Play;
+
+    if (m_view)
+    {
+        m_view->PlayPauseButton()->SetGlyph(glyph, true);
+    }
+    if (m_miniPlayer)
+    {
+        m_miniPlayer->PlayPauseButton()->SetGlyph(glyph, true);
+    }
+    UpdateMultimediaControlAccessibleNames();
+}
+
+// GUI thread: Play/Pause in the window or the mini player. The sender takes a second or two to follow (and to be
+// seen to): the button shows the new state at once.
+void MainDlg::OnPlayPauseClicked()
+{
+    if (!m_remoteControlAvailable)
+    {
+        return;
+    }
+    SendDacpCommand("playpause"s);
+
+    const bool playing = m_expectedPlaying && !m_expectedPlayingDeadline.hasExpired() ? *m_expectedPlaying : m_isPlaying.load();
+    m_expectedPlaying = !playing;
+    m_expectedPlayingDeadline.setRemainingTime(3000);
+    UpdatePlayPauseGlyphs(true);
+
+    // (the sender hasn't followed: the button shows the real state again)
+    QTimer::singleShot(3100, this, [this]()
+        {
+            if (!m_dialogClosed)
+            {
+                UpdatePlayPauseGlyphs(m_remoteControlAvailable);
+            }
+        });
 }
 
 void MainDlg::OnPlayState(bool isPlaying)
@@ -2059,19 +2362,29 @@ void MainDlg::OnPlayState(bool isPlaying)
 
     sync.unlock();
 
-    m_view->PlayPauseButton()->SetGlyph(enabled && isPlaying ? ui::Glyph::Pause : ui::Glyph::Play, true);
+    if (isPlaying)
+    {
+        m_playedInSession = true;
+    }
+    if (m_expectedPlaying == isPlaying)
+    {
+        // the sender has followed the click
+        m_expectedPlaying.reset();
+    }
     m_view->SetPlaying(isPlaying);
 
     if (m_miniPlayer)
     {
-        m_miniPlayer->PlayPauseButton()->SetGlyph(enabled && isPlaying ? ui::Glyph::Pause : ui::Glyph::Play, true);
         m_miniPlayer->SetPlaying(isPlaying);
     }
-    UpdateMultimediaControlAccessibleNames();
+    // (after SetPlaying: the same rule for both)
+    UpdatePlayPauseGlyphs(enabled);
     UpdateStatus();
 
     if (wasPlaying != isPlaying)
     {
+        // ("Paused" in the mini player)
+        UpdateNowPlaying();
         m_multimediaStateReceiver->OnUpdatePlayState(isPlaying);
         OnUpdateTray();
     }
@@ -2449,7 +2762,7 @@ void MainDlg::OnUpdateWidgets()
 // Widget slot: ShowStatus ("ready": the RAOP service has been created)
 void MainDlg::OnShowStatus(QString status)
 {
-    if (m_connectedClient.isEmpty() && m_view)
+    if (ShownClient().isEmpty() && m_view)
     {
         m_view->SetStatus(ui::TurntableView::Status::Ready, status + QStringLiteral(" \u00B7 ") +
             QString::fromStdString(VariantValue::Key("APname").Get<string>(m_config)));
@@ -2459,6 +2772,72 @@ void MainDlg::OnShowStatus(QString status)
 // Widget slot: SetProgressInfo
 void MainDlg::OnProgressInfo(int currentSeconds, int totalSeconds, QString connectedClient)
 {
+    const bool clientChanged = m_connectedClient != connectedClient;
+
+    if (clientChanged)
+    {
+        const QString previousClient = std::exchange(m_connectedClient, connectedClient);
+        UpdateTrayToolTip();
+
+        if (connectedClient.isEmpty())
+        {
+            m_sessionActive = false;
+
+            // The session has ended. Senders end it on a pause, too (AirPlay 1 ones do): as long as it can be
+            // resumed from here, its track stays, and the buttons resume it (window, mini player, media overlay).
+            if (m_remoteControlAvailable && !m_dialogClosed && m_playedInSession)
+            {
+                spdlog::debug("{} has ended its session, it can be resumed from here", previousClient.toStdString());
+                m_heldClient = previousClient;
+
+                // (not forever: a sender which has left the network may stay listed by mDNS for a long time)
+                if (m_heldTimer)
+                {
+                    m_heldTimer->start();
+                }
+                UpdateStatus();
+                UpdateNowPlaying();
+                UpdateVolumeLevel();
+                UpdateMiniPlayer();
+            }
+            else
+            {
+                ClearSession();
+            }
+            return;
+        }
+        // a new sender (not the paused one, which is back): the mini player may show up by itself again
+        if (connectedClient != m_heldClient)
+        {
+            m_miniPlayerDismissed = false;
+
+            // (it may be playing already: a sender which takes over while another one plays, or one whose name
+            // has just been resolved, comes without a new play state)
+            m_playedInSession = m_isPlaying;
+        }
+        m_heldClient.clear();
+
+        // (its name is taken out of the log of a bug report)
+        if (!m_seenSenders.contains(connectedClient))
+        {
+            m_seenSenders.append(connectedClient);
+
+            if (m_seenSenders.size() > 16)
+            {
+                m_seenSenders.removeFirst();
+            }
+        }
+        // a sender is here: the network works (no notice about it)
+        UpdateNotice();
+
+        // its track info goes to the media overlay
+        m_multimediaStateReceiver->OnUpdateSessionState(true);
+    }
+    else if (connectedClient.isEmpty() && !m_heldClient.isEmpty())
+    {
+        // (paused: the last progress stays)
+        return;
+    }
     m_labelTotalTimeTitleInfo->SetValue(currentSeconds, totalSeconds);
 
     QString elapsed;
@@ -2473,17 +2852,9 @@ void MainDlg::OnProgressInfo(int currentSeconds, int totalSeconds, QString conne
     }
     m_view->SetProgress(currentSeconds, totalSeconds, elapsed);
 
-    const bool clientChanged = m_connectedClient != connectedClient;
-
-    if (clientChanged)
-    {
-        m_connectedClient = connectedClient;
-
-        // a new sender: the mini player may show up by itself again
-        m_miniPlayerDismissed = false;
-        UpdateTrayToolTip();
-    }
+    // (empty only without any sender since the start: the end of a session has returned above)
     const bool session = !m_connectedClient.isEmpty();
+    m_sessionActive = session;
     m_view->SetSession(session);
 
     if (m_miniPlayer)
@@ -2524,9 +2895,21 @@ void MainDlg::OnConnectionInfo(QString info)
     {
         m_connectionInfo = info;
 
-        if (!info.isEmpty())
+        // the log: when it changes, not every second for the sync offset ("... | PTP timing (in sync: +0.25 ms)")
+        QString logged = info;
+
+        if (const qsizetype at = logged.indexOf(QStringLiteral(" (in sync")); at >= 0)
         {
-            spdlog::info("Connection: {}", info.toStdString());
+            logged.truncate(at);
+        }
+        if (logged != m_loggedConnectionInfo)
+        {
+            m_loggedConnectionInfo = logged;
+
+            if (!info.isEmpty())
+            {
+                spdlog::info("Connection: {}", info.toStdString());
+            }
         }
         UpdateTrayToolTip();
     }
@@ -2534,9 +2917,55 @@ void MainDlg::OnConnectionInfo(QString info)
     // protocol, codec, format, encryption + latency preset, output mode
     const QString details = info.isEmpty() ? QString{} : info + QStringLiteral(" | ") + GetPlaybackInfo();
 
-    // "AirPlay 2" at the top, "ALAC 48 kHz · 24-bit" below the track
-    m_view->SetProtocol(ConnectionInfo::Protocol(info));
+    // "AirPlay 2 · one app" at the top, "ALAC 48 kHz · 24-bit" below the track
+    QString protocol = ConnectionInfo::Protocol(info);
+    QString scopeTip;
+
+    if (!protocol.isEmpty())
+    {
+        shared_ptr<RaopServer> raopServer;
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            raopServer = m_raopServer;
+        }
+        const QString sender = raopServer ? QString::fromStdString(raopServer->GetSenderDetails()) : QString{};
+
+        switch (ConnectionInfo::SoundScope(info, sender))
+        {
+        case ConnectionInfo::Scope::AllSound:
+            protocol += QStringLiteral(" \u00B7 ") + GetString(StringID::SCOPE_ALL_SOUND);
+            scopeTip = GetString(StringID::TOOLTIP_SCOPE_ALL_SOUND);
+            break;
+
+        case ConnectionInfo::Scope::OneApp:
+            protocol += QStringLiteral(" \u00B7 ") + GetString(StringID::SCOPE_ONE_APP);
+            scopeTip = GetString(StringID::TOOLTIP_SCOPE_ONE_APP);
+            break;
+
+        default:
+            break;
+        }
+    }
+    m_view->SetProtocol(protocol, scopeTip);
     m_view->SetCaption(show ? ConnectionInfo::Format(info) : QString{}, details);
+}
+
+// GUI thread: this device has refused the exclusive mode. It isn't asked again (each attempt stops the sound of the
+// other apps on it), until the exclusive mode is turned off and on in the settings.
+void MainDlg::OnExclusiveRefused(QString deviceId, QString deviceName)
+{
+    if (m_shutdownDone || deviceId.isEmpty())
+    {
+        return;
+    }
+    auto refused = AppSettings::GetExclusiveRefused(m_config);
+
+    if (refused.emplace(deviceId.toStdString(), deviceName.toStdString()).second)
+    {
+        AppSettings::SetExclusiveRefused(m_config, refused);
+        PersistSettings();
+    }
+    ShowInfoNotice(GetString(StringID::NOTICE_EXCLUSIVE_REFUSED).arg(deviceName.isEmpty() ? deviceId : deviceName));
 }
 
 // Widget slot: "This process should end"
@@ -2702,6 +3131,12 @@ void MainDlg::showEvent(QShowEvent* event)
     m_isHidden = false;
     spdlog::debug("showEvent");
 
+    // (the network may have changed meanwhile)
+    if (!m_firstShowEvent)
+    {
+        StartNetworkCheck();
+    }
+
     // the main window is back: the mini player goes (unless it's shown always)
     m_miniPlayerManual = false;
     m_miniPlayerDismissed = false;
@@ -2768,6 +3203,22 @@ void MainDlg::Start()
 {
     // the output devices and the settings window are prepared while nothing else happens: they open at once then
     ListAudioDevices();
+
+    // a crash last time: it's offered to be reported
+    m_lastCrash = CrashHandler::TakeLastCrash();
+
+    if (!m_lastCrash.isEmpty())
+    {
+        spdlog::warn("Sonora Play crashed last time: {}", m_lastCrash.toStdString());
+    }
+    UpdateNotice();
+
+    // the network, a little later (the start isn't slowed down)
+    QTimer::singleShot(2500, this, [this]() { StartNetworkCheck(); });
+    m_networkTimer->start();
+
+    // an update has just been installed?
+    QTimer::singleShot(3000, this, [this]() { CheckFinishedUpdate(); });
     QTimer::singleShot(1500, this, [this]() { SettingsWindow(); });
 
     const bool startMinimized = VariantValue::Key("StartMinimized").TryGet<bool>(m_config).value_or(false);
@@ -2859,6 +3310,7 @@ void MainDlg::OnActivateWindow()
     // show the main dialog
     setWindowState(Qt::WindowNoState);
     show();
+    raise();
     activateWindow();
 }
 
@@ -2885,10 +3337,8 @@ void MainDlg::OnRequest(RtpEndpoint*, std::unique_ptr<RtpPacket>&& packet)
 
             if (command == "show"s)
             {
-                if (m_isHidden)
-                {
-                    ActivateWindow();
-                }
+                // (also when it's shown, but behind other windows or minimized)
+                ActivateWindow();
             }
         }
     }
@@ -2957,7 +3407,7 @@ bool MainDlg::OnKeyPressed(KeyboardHook::Key key) noexcept
             return false;
         }
 
-        SendDacpCommand(command);
+        SendDacpCommand(command, "a key");
         return consume;
     }
     catch (...)
@@ -2966,11 +3416,13 @@ bool MainDlg::OnKeyPressed(KeyboardHook::Key key) noexcept
     return false;
 }
 
+// (IMultimediaStateProvider: the buttons of the Windows media controls, which also get the media keys and the
+// commands of other apps, e.g. of a headphone tool which pauses when an earbud is taken out)
 void MainDlg::PlayPause() noexcept 
 {
     try
     {
-        SendDacpCommand("playpause"s);
+        SendDacpCommand("playpause"s, "the Windows media controls: a media key or another app");
     }
     catch(...)
     {
@@ -2981,7 +3433,7 @@ void MainDlg::SkipNext() noexcept
 {
     try
     {
-        SendDacpCommand("nextitem"s);
+        SendDacpCommand("nextitem"s, "the Windows media controls: a media key or another app");
     }
     catch(...)
     {
@@ -2992,7 +3444,7 @@ void MainDlg::SkipPrevious() noexcept
 {
     try
     {
-        SendDacpCommand("previtem"s);
+        SendDacpCommand("previtem"s, "the Windows media controls: a media key or another app");
     }
     catch(...)
     {
@@ -3176,7 +3628,10 @@ SettingsDlg* MainDlg::SettingsWindow()
                 ApplySettings(applied, values);
             });
         connect(dlg, &SettingsDlg::CheckUpdatesRequested, this, &MainDlg::OnCheckForUpdates);
+        dlg->SetUpdateVersion(m_readyPath.isEmpty() ? QString{} : m_updateVersion);
         connect(dlg, &SettingsDlg::OpenLogFolderRequested, this, &MainDlg::OnOpenLogFolder);
+        connect(dlg, &SettingsDlg::ReportProblemRequested, this, &MainDlg::OnReportProblem);
+        connect(dlg, &SettingsDlg::InstallUpdateRequested, this, [this]() { StartUpdate(m_updateVersion); });
 
         // polished, laid out and its native window created now: showing it is quick then
         dlg->ensurePolished();
@@ -3322,6 +3777,19 @@ SettingsValues MainDlg::CollectSettings()
     values.startFillMs = latencyValues.startFillMs;
     values.customDeviceBufferMs = latencyValues.deviceBufferMs;
     values.exclusive = AppSettings::IsExclusiveOutput(m_config);
+    {
+        // where the exclusive mode doesn't work
+        QStringList names;
+
+        for (const auto& device : AppSettings::GetExclusiveRefused(m_config))
+        {
+            names << QString::fromStdString(device.second);
+        }
+        if (!names.isEmpty())
+        {
+            values.exclusiveNote = GetString(StringID::SUBTITLE_EXCLUSIVE_REFUSED).arg(names.join(QStringLiteral(", ")));
+        }
+    }
 
     // Control
     values.noMediaControl = VariantValue::Key("NoMediaControl").TryGet<bool>(m_config).value_or(false);
@@ -3623,6 +4091,9 @@ void MainDlg::ApplySettings(const SettingsValues& initial, const SettingsValues&
     if (values.exclusive != initial.exclusive)
     {
         AppSettings::SetExclusiveOutput(m_config, values.exclusive);
+
+        // (turned on by hand: every device is tried again)
+        AppSettings::SetExclusiveRefused(m_config, {});
         playbackChanged = true;
     }
     if (values.audioDevice != initial.audioDevice)
@@ -3656,6 +4127,327 @@ void MainDlg::ApplySettings(const SettingsValues& initial, const SettingsValues&
     }
 }
 
+// "Report a problem": the user's text and the details below go to a new issue on GitHub (in the browser)
+void MainDlg::OnReportProblem()
+{
+    ReportProblem({});
+}
+
+// "Report a problem" (crash: the description of a crash to report, empty: none)
+void MainDlg::ReportProblem(const QString& crash)
+{
+    if (m_dialogClosed)
+    {
+        return;
+    }
+    // (fresh: the network may have changed since the last check)
+    if (ShownClient().isEmpty())
+    {
+        wchar_t exe[MAX_PATH * 2]{};
+        ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+        OnNetworkChecked(NetworkCheck::Check(exe));
+    }
+    BugReportDlg::Input input;
+    input.systemDetails = SystemDetails();
+    input.log = SanitizedLog();
+    input.debugLog = VariantValue::Key("DebugLogFile").TryGet<bool>(m_config).value_or(false);
+    input.crash = crash;
+
+    const NetworkCheck::Problem problem = m_networkResult.MainProblem();
+
+    if (problem != NetworkCheck::Problem::None)
+    {
+        input.networkProblem = NetworkProblemText(problem);
+        input.canFixNetwork = NetworkCheck::Result::CanFix(problem) && !m_fixProcess;
+    }
+    {
+        shared_ptr<RaopServer> raopServer;
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            raopServer = m_raopServer;
+        }
+        if (raopServer)
+        {
+            input.device = QString::fromStdString(raopServer->GetSenderDetails());
+        }
+    }
+    QWidget* parent = m_settingsDlg && m_settingsDlg->isVisible() ? static_cast<QWidget*>(m_settingsDlg.data()) : this;
+    BugReportDlg dlg([this](int id) { return GetString(id); }, std::move(input), parent);
+    dlg.setWindowIcon(m_iconApp);
+    connect(&dlg, &BugReportDlg::OpenLogFolderRequested, this, &MainDlg::OnOpenLogFolder);
+    connect(&dlg, &BugReportDlg::OpenCrashFolderRequested, this, &MainDlg::OpenCrashFolder);
+    connect(&dlg, &BugReportDlg::FixNetworkRequested, this, [this, &dlg]()
+        {
+            dlg.reject();
+            FixNetwork();
+        });
+    connect(&dlg, &BugReportDlg::OpenSoundSettingsRequested, this, [this, &dlg]()
+        {
+            dlg.reject();
+            ShowSettings(SettingsDlg::Page::Sound);
+        });
+    connect(&dlg, &BugReportDlg::OpenReceiverSettingsRequested, this, [this, &dlg]()
+        {
+            dlg.reject();
+            ShowSettings(SettingsDlg::Page::Receiver);
+        });
+    dlg.exec();
+}
+
+// the recent log for a report: the addresses, IDs and names (the senders, this receiver, the user, the PC) taken out
+QStringList MainDlg::SanitizedLog()
+{
+    QList<::Diagnostics::Secret> secrets = ::Diagnostics::SystemSecrets();
+    const QString name = QString::fromStdString(VariantValue::Key("APname").TryGet<string>(m_config).value_or(""s));
+
+    if (!name.isEmpty() && name != ToQString(AppInfo::Name))
+    {
+        secrets.append({ name, QStringLiteral("<receiver>") });
+    }
+    for (const QString& sender : m_seenSenders)
+    {
+        secrets.append({ sender, QStringLiteral("<sender>") });
+    }
+    // (the output devices are named in the log: "Audio: playing on 'Headphones (Anna's AirPods)'")
+    for (const auto& device : m_audioDevices)
+    {
+        secrets.append({ device.second, QStringLiteral("<device>") });
+    }
+    // (all at once: the same address is the same <ipN> in every line)
+    const QStringList lines = ::Diagnostics::RecentLogLines(80);
+
+    if (lines.isEmpty())
+    {
+        return {};
+    }
+    return ::Diagnostics::Sanitize(lines.join(QLatin1Char('\n')), secrets).split(QLatin1Char('\n'));
+}
+
+// the folder of the crash reports in the Explorer
+void MainDlg::OpenCrashFolder()
+{
+    const QString folder = CrashHandler::Folder();
+
+    if (!folder.isEmpty())
+    {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+    }
+}
+
+// GUI thread: the network is checked in the background (the firewall rules take a moment)
+void MainDlg::StartNetworkCheck()
+{
+    if (m_dialogClosed || m_shutdownDone || !ShownClient().isEmpty())
+    {
+        return;
+    }
+    if (m_networkCheck.valid() && m_networkCheck.wait_for(0s) != future_status::ready)
+    {
+        return;
+    }
+    wchar_t exe[MAX_PATH * 2]{};
+    ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+
+    m_networkCheck = async(launch::async, [this, path = wstring(exe)]()
+        {
+            const NetworkCheck::Result result = NetworkCheck::Check(path);
+            QMetaObject::invokeMethod(this, [this, result]() { OnNetworkChecked(result); }, Qt::QueuedConnection);
+        });
+}
+
+// GUI thread
+void MainDlg::OnNetworkChecked(const NetworkCheck::Result& result)
+{
+    const NetworkCheck::Problem previous = m_networkResult.MainProblem();
+    m_networkResult = result;
+    const NetworkCheck::Problem problem = result.MainProblem();
+
+    if (problem != previous)
+    {
+        spdlog::info("network check: {}", result.Summary().toStdString());
+
+        // a dismissed problem comes back, if another one has been in between
+        if (problem != m_dismissedProblem)
+        {
+            m_dismissedProblem = NetworkCheck::Problem::None;
+        }
+    }
+    // in the tray (once per problem): the window isn't seen
+    if (problem != NetworkCheck::Problem::None && problem != NetworkCheck::Problem::Vpn && problem != m_trayNotifiedProblem &&
+        m_isHidden && ShownClient().isEmpty() && m_systemTray && QSystemTrayIcon::supportsMessages())
+    {
+        m_trayNotifiedProblem = problem;
+        m_trayMessageUrl.clear();
+        m_systemTray->showMessage(GetString(StringID::NOTICE_NOT_FOUND_TITLE), NetworkProblemText(problem), m_iconApp);
+    }
+    UpdateNotice();
+}
+
+QString MainDlg::NetworkProblemText(NetworkCheck::Problem problem) const
+{
+    switch (problem)
+    {
+    case NetworkCheck::Problem::NoNetwork:          return GetString(StringID::NOTICE_NO_NETWORK_TEXT);
+    case NetworkCheck::Problem::FirewallBlocked:    return GetString(StringID::NOTICE_BLOCKED_TEXT);
+    case NetworkCheck::Problem::PublicNetwork:      return GetString(StringID::NOTICE_PUBLIC_TEXT);
+    case NetworkCheck::Problem::FirewallNoRule:     return GetString(StringID::NOTICE_NO_RULE_TEXT);
+    case NetworkCheck::Problem::Vpn:                return GetString(StringID::NOTICE_VPN_TEXT).arg(m_networkResult.vpnName);
+    default:                                        return {};
+    }
+}
+
+// the fix: an elevated second instance (Windows asks), watched by m_fixTimer
+void MainDlg::FixNetwork()
+{
+    if (m_fixProcess || m_dialogClosed)
+    {
+        return;
+    }
+    wchar_t exe[MAX_PATH * 2]{};
+    ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+    // (the network becomes private only when the notice has said so)
+    m_fixProcess = NetworkCheck::StartFix(exe, m_networkResult.MainProblem() == NetworkCheck::Problem::PublicNetwork);
+
+    if (!m_fixProcess)
+    {
+        ShowInfoNotice(GetString(StringID::NOTICE_FIX_FAILED));
+        return;
+    }
+    m_fixTimer->start();
+    UpdateNotice();
+}
+
+void MainDlg::CheckNetworkFix()
+{
+    if (!m_fixProcess)
+    {
+        m_fixTimer->stop();
+        return;
+    }
+    if (::WaitForSingleObject(static_cast<HANDLE>(m_fixProcess), 0) != WAIT_OBJECT_0)
+    {
+        return;
+    }
+    DWORD exitCode = 1;
+    ::GetExitCodeProcess(static_cast<HANDLE>(m_fixProcess), &exitCode);
+    Updater::CloseProcess(m_fixProcess);
+    m_fixTimer->stop();
+    spdlog::info("network check: the fix has ended with {}", exitCode);
+
+    // what it has done: checked again right away
+    m_dismissedProblem = NetworkCheck::Problem::None;
+    ShowInfoNotice(GetString(exitCode == 0 ? StringID::NOTICE_FIXED : StringID::NOTICE_FIX_FAILED));
+    StartNetworkCheck();
+}
+
+void MainDlg::ShowInfoNotice(const QString& text)
+{
+    m_infoNotice = text;
+    m_infoNoticeTimer->start();
+    UpdateNotice();
+}
+
+// GUI thread: the most important notice (a crash, a network problem without a sender, a fix's result), or none
+void MainDlg::UpdateNotice()
+{
+    if (!m_notice || !m_noticeFrame)
+    {
+        return;
+    }
+    using Kind = ui::NoticeBar::Kind;
+    const NetworkCheck::Problem problem = m_networkResult.MainProblem();
+    bool show = true;
+
+    if (!m_lastCrash.isEmpty())
+    {
+        m_notice->SetNotice(Kind::Error, GetString(StringID::NOTICE_CRASH_TITLE), GetString(StringID::NOTICE_CRASH_TEXT),
+            GetString(StringID::BUTTON_REPORT));
+    }
+    else if (!m_infoNotice.isEmpty())
+    {
+        m_notice->SetNotice(Kind::Info, {}, m_infoNotice, {});
+    }
+    else if (problem != NetworkCheck::Problem::None && problem != m_dismissedProblem && ShownClient().isEmpty())
+    {
+        QString action;
+
+        if (!m_fixProcess)
+        {
+            action = problem == NetworkCheck::Problem::PublicNetwork ? GetString(StringID::BUTTON_MAKE_PRIVATE) :
+                NetworkCheck::Result::CanFix(problem) ? GetString(StringID::BUTTON_FIX) : QString{};
+        }
+        m_notice->SetNotice(problem == NetworkCheck::Problem::Vpn ? Kind::Info : Kind::Warning, GetString(StringID::NOTICE_NOT_FOUND_TITLE),
+            NetworkProblemText(problem), action);
+    }
+    else
+    {
+        show = false;
+    }
+    if (m_noticeFrame->isVisible() != show)
+    {
+        m_noticeFrame->setVisible(show);
+        setMinimumSize(minimumSizeHint());
+    }
+}
+
+// The details of a bug report: versions and settings, nothing personal (no AirPlay name, no device names, no addresses).
+// In English: they're read by the developers.
+QString MainDlg::SystemDetails()
+{
+    const auto onOff = [](bool on) { return on ? QStringLiteral("on") : QStringLiteral("off"); };
+    const auto flag = [this](const char* key, bool fallback) { return VariantValue::Key(key).TryGet<bool>(m_config).value_or(fallback); };
+
+    wchar_t exe[MAX_PATH * 2]{};
+    ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+    const bool installed = Updater::KindOf(exe) == Updater::Kind::Installer;
+
+    QStringList lines;
+    lines << QStringLiteral("Sonora Play %1 (%2, %3)").arg(ToQString(AppInfo::Version), installed ? QStringLiteral("installed") :
+        QStringLiteral("portable"), QSysInfo::buildCpuArchitecture());
+    lines << QStringLiteral("Windows: %1 (%2, %3), display language %4").arg(QSysInfo::prettyProductName(), QSysInfo::kernelVersion(),
+        QSysInfo::currentCpuArchitecture(), QLocale::system().name());
+
+    const QString language = QString::fromStdString(AppSettings::GetLanguageOverride(m_config));
+    lines << QStringLiteral("App language: %1").arg(language.isEmpty() ? QStringLiteral("automatic") : language);
+
+    lines << QStringLiteral("AirPlay 2: %1%2 | password: %3 | service discovery: %4").arg(
+        onOff(flag("EnableAirPlay2", true)), AirPlay2::Service::IsSupported() ? QString{} : QStringLiteral(" (not supported by this build)"),
+        onOff(VariantValue::Key("HasPassword").TryGet<bool>(m_config).value_or(false)),
+        m_dnsSD->UsesAppleBonjour() ? QStringLiteral("Apple Bonjour") : QStringLiteral("Windows"));
+
+    const auto latency = AppSettings::GetLatencyValues(m_config);
+    const string device = VariantValue::Key("AudioDevice").TryGet<string>(m_config).value_or("default"s);
+    lines << QStringLiteral("Output: %1 | exclusive mode: %2 | latency: %3 (start %4 ms, device %5 ms)").arg(
+        device == "default"s ? QStringLiteral("Windows default device") : QStringLiteral("a selected device"),
+        onOff(AppSettings::IsExclusiveOutput(m_config)),
+        QString::fromStdString(GetLanguageManager(m_config)->GetString(AppSettings::GetLatencyPresetNameId(AppSettings::GetLatencyPreset(m_config)))),
+        QString::number(latency.startFillMs), QString::number(latency.deviceBufferMs));
+
+    const Dsp::Settings sound = AppSettings::LoadSoundSettings(m_config);
+    lines << QStringLiteral("Sound: equalizer %1 | crossfeed %2 | volume leveling %3").arg(onOff(sound.eqEnabled),
+        onOff(sound.crossfeedEnabled), onOff(sound.levelerEnabled));
+
+    lines << QStringLiteral("Connection: %1%2").arg(m_connectionInfo.isEmpty() ? QStringLiteral("none right now") : m_connectionInfo,
+        m_connectionInfo.isEmpty() ? QString{} : (m_isPlaying ? QStringLiteral(" (playing)") : QStringLiteral(" (paused)")));
+    {
+        shared_ptr<RaopServer> raopServer;
+        {
+            const lock_guard<mutex> guard(m_mtx);
+            raopServer = m_raopServer;
+        }
+        const string sender = raopServer ? raopServer->GetSenderDetails() : string{};
+        lines << QStringLiteral("Last sender: %1").arg(sender.empty() ? QStringLiteral("none since the start") : QString::fromStdString(sender));
+    }
+    lines << m_networkResult.Summary();
+
+    lines << QStringLiteral("Media control: %1 | Windows media overlay: %2 | tray icon: %3").arg(onOff(m_mediaControlEnabled),
+        onOff(flag("SystemIntegratedMultimediaControl", true)), onOff(CanHideToTray()));
+    lines << QStringLiteral("Mini player: %1 (mode %2) | theme: %3 | log file: %4").arg(onOff(IsMiniPlayerEnabled()),
+        QString::number(VariantValue::Key("MiniPlayerMode").TryGet<int>(m_config).value_or(0)),
+        QString::number(VariantValue::Key("Theme").TryGet<int>(m_config).value_or(0)), onOff(flag("DebugLogFile", false)));
+    return lines.join(QLatin1Char('\n'));
+}
+
 // the folder of the log file (SonoraPlay.log) in the Explorer
 void MainDlg::OnOpenLogFolder()
 {
@@ -3685,6 +4477,12 @@ void MainDlg::OnCheckForUpdates()
 {
     if (!m_updateChecker || m_dialogClosed)
     {
+        return;
+    }
+    // an update is known: the banner offers it (or shows that it waits)
+    if (!m_updateVersion.isEmpty())
+    {
+        OfferUpdate(m_updateVersion, true);
         return;
     }
     // a click while a check is running just waits for its result
@@ -3719,18 +4517,8 @@ void MainDlg::OnUpdateCheckFinished(int status, QString version, QString url, bo
 
         if (result == UpdateChecker::Status::UpdateAvailable)
         {
-            msgBox.setIcon(QMessageBox::Information);
-            msgBox.setText(GetString(StringID::UPDATE_AVAILABLE_QUESTION).arg(version, ToQString(AppInfo::Version)));
-
-            QPushButton* downloadButton = msgBox.addButton(GetString(StringID::BUTTON_DOWNLOAD), QMessageBox::AcceptRole);
-            msgBox.addButton(GetString(StringID::CLOSE), QMessageBox::RejectRole);
-            msgBox.setDefaultButton(downloadButton);
-            msgBox.exec();
-
-            if (msgBox.clickedButton() == downloadButton && !m_dialogClosed)
-            {
-                OnOpenUrl(url);
-            }
+            m_updateUrl = url;
+            OfferUpdate(version, true);
         }
         else
         {
@@ -3745,67 +4533,604 @@ void MainDlg::OnUpdateCheckFinished(int status, QString version, QString url, bo
         return;
     }
 
-    // automatic check: tell about a new version, but don't nag (once a week per version)
+    // automatic check: offered unless the user has skipped the version or wants to be reminded later
     if (result != UpdateChecker::Status::UpdateAvailable ||
         !VariantValue::Key("CheckForUpdates").TryGet<bool>(m_config).value_or(true))
     {
         return;
     }
-    const string latestVersion = version.toStdString();
-    const string notifiedVersion = VariantValue::Key("UpdateNotifiedVersion").TryGet<string>(m_config).value_or(string{});
-    const int notifiedDay = VariantValue::Key("UpdateNotifiedDay").TryGet<int>(m_config).value_or(0);
-    const int today = static_cast<int>(::time(nullptr) / (24 * 60 * 60));
-
-    if (notifiedVersion == latestVersion && today >= notifiedDay && today - notifiedDay < 7)
-    {
-        spdlog::debug("Sonora Play {} is available (already notified)", latestVersion);
-        return;
-    }
-    spdlog::info("Sonora Play {} is available: {}", latestVersion, url.toStdString());
-
-    VariantValue::Key("UpdateNotifiedVersion").Set(m_config, latestVersion);
-    VariantValue::Key("UpdateNotifiedDay").Set(m_config, today);
-    PersistSettings();
-
-    ShowUpdateNotification(version, url);
+    spdlog::info("Sonora Play {} is available: {}", version.toStdString(), url.toStdString());
+    m_updateUrl = url;
+    OfferUpdate(version, false);
 }
 
-// toast (or tray message) "Update available", a click opens the release page
-void MainDlg::ShowUpdateNotification(const QString& version, const QString& url)
+// an update has been found (or asked for): offers it in the banner and downloads it in the background meanwhile
+void MainDlg::OfferUpdate(const QString& version, bool manual)
 {
+    if (m_dialogClosed || m_shutdownDone || version.isEmpty())
+    {
+        return;
+    }
+    if (m_updatePending)
+    {
+        // (one is on its way already: it installs once nothing plays; a newer one comes after the restart)
+        if (manual)
+        {
+            ShowUpdateBanner();
+        }
+        return;
+    }
+    if (version != m_updateVersion)
+    {
+        m_readyPath.clear();
+        m_updateAccepted = false;
+    }
+    m_updateVersion = version;
+
+    if (!manual)
+    {
+        // "Skip this version", "Remind me later"
+        if (VariantValue::Key("UpdateSkippedVersion").TryGet<string>(m_config).value_or(string{}) == version.toStdString())
+        {
+            spdlog::info("update: {} has been skipped", version.toStdString());
+            UpdateUpdateEntries();
+            return;
+        }
+        const int64_t remindAfter = VariantValue::Key("UpdateRemindAfter").TryGet<int64_t>(m_config).value_or(0);
+
+        if (static_cast<int64_t>(::time(nullptr)) < remindAfter)
+        {
+            spdlog::info("update: {} is reminded of later", version.toStdString());
+            UpdateUpdateEntries();
+            return;
+        }
+    }
+    // (then "Update" installs it at once)
+    if (m_readyPath.isEmpty())
+    {
+        DownloadUpdate(version);
+    }
+    UpdateUpdateEntries();
+    ShowUpdateBanner();
+}
+
+// the banner in the state of the update: offered, downloading, or waiting until nothing plays
+void MainDlg::ShowUpdateBanner()
+{
+    if (m_dialogClosed || m_updateVersion.isEmpty())
+    {
+        return;
+    }
+    if (!m_updateBanner)
+    {
+        auto* banner = new ui::UpdateBanner;
+        banner->setWindowTitle(ToQString(AppInfo::Name));
+        banner->SetButtonTexts(GetString(StringID::BUTTON_UPDATE), GetString(StringID::BUTTON_REMIND_LATER),
+            GetString(StringID::BUTTON_SKIP_VERSION), GetString(StringID::BUTTON_INSTALL_NOW),
+            GetString(StringID::UPDATE_RELEASE_NOTES), GetString(StringID::CLOSE));
+
+        connect(banner, &ui::UpdateBanner::UpdateClicked, this, [this]() { StartUpdate(m_updateVersion); });
+        connect(banner, &ui::UpdateBanner::LaterClicked, this, [this]() { RemindUpdateLater(); });
+        connect(banner, &ui::UpdateBanner::SkipClicked, this, [this]() { SkipUpdate(); });
+        connect(banner, &ui::UpdateBanner::InstallNowClicked, this, [this]() { FinishUpdate(); });
+        connect(banner, &ui::UpdateBanner::NotesClicked, this, [this]()
+            {
+                OnOpenUrl(m_updateUrl.isEmpty() ? ToQString(AppInfo::ReleasesUrl) : m_updateUrl);
+            });
+        m_updateBanner = banner;
+    }
     const QString title = GetString(StringID::UPDATE_AVAILABLE_TITLE);
-    const QString text = GetString(StringID::UPDATE_AVAILABLE_TEXT).arg(version);
+
+    if (m_updatePending)
+    {
+        m_updateBanner->SetMode(ui::UpdateBanner::Mode::Waiting, title, GetString(StringID::UPDATE_WAITING).arg(m_updateVersion));
+    }
+    else if (m_updateAccepted)
+    {
+        m_updateBanner->SetMode(ui::UpdateBanner::Mode::Downloading, title, GetString(StringID::UPDATE_DOWNLOADING).arg(m_updateVersion));
+    }
+    else
+    {
+        m_updateBanner->SetMode(ui::UpdateBanner::Mode::Offer, title,
+            GetString(StringID::UPDATE_BANNER_TEXT).arg(m_updateVersion, ToQString(AppInfo::Version)));
+    }
+    // above the mini player, if it's in the same corner
+    const QRect avoid = m_miniPlayer && m_miniPlayer->isVisible() ? m_miniPlayer->geometry() : QRect{};
+    m_updateBanner->Place(isVisible() ? static_cast<QWidget*>(this) : nullptr, avoid);
+    m_updateBanner->show();
+    m_updateBanner->raise();
+}
+
+void MainDlg::HideUpdateBanner()
+{
+    if (m_updateBanner)
+    {
+        m_updateBanner->hide();
+    }
+}
+
+// "Update" (the banner, the tray, the settings): downloads (if needed) and installs once nothing plays
+void MainDlg::StartUpdate(QString version)
+{
+    if (m_dialogClosed || m_shutdownDone || version.isEmpty())
+    {
+        return;
+    }
+    if (m_updatePending)
+    {
+        // (waits until nothing plays: only "Install now" installs it right away)
+        ShowUpdateBanner();
+        return;
+    }
+    if (version != m_updateVersion)
+    {
+        m_readyPath.clear();
+        m_updateVersion = version;
+    }
+    m_updateAccepted = true;
+
+    if (VariantValue::Key("UpdateSkippedVersion").TryGet<string>(m_config).value_or(string{}) == version.toStdString())
+    {
+        VariantValue::Key("UpdateSkippedVersion").Remove(m_config);
+    }
+    if (!m_readyPath.isEmpty() && QFileInfo::exists(m_readyPath))
+    {
+        ProceedUpdate();
+        return;
+    }
+    DownloadUpdate(version);
+    ShowUpdateBanner();
+}
+
+// downloads the update (the setup, or the zip of a portable copy) in the background
+void MainDlg::DownloadUpdate(const QString& version)
+{
+    if (!m_updater || m_dialogClosed)
+    {
+        return;
+    }
+    if (m_updater->IsBusy())
+    {
+        if (QString::fromStdString(m_updater->Version()) == version)
+        {
+            // (the running download goes on)
+            return;
+        }
+        m_updater->Cancel();
+    }
+    m_readyPath.clear();
+
+    wchar_t exe[MAX_PATH * 2]{};
+    ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+
+    if (!m_updater->Download(version.toStdString(), Updater::KindOf(exe)))
+    {
+        OnUpdateDownloaded(static_cast<int>(Updater::Result::DownloadFailed), {}, version, 0, {});
+    }
+}
+
+// Widget slot: the download has finished (queued from the updater's thread)
+void MainDlg::OnUpdateDownloaded(int result, QString path, QString version, int kind, QString sha256)
+{
+    if (m_dialogClosed || m_shutdownDone || version != m_updateVersion)
+    {
+        return;
+    }
+    const auto status = static_cast<Updater::Result>(result);
+
+    if (status == Updater::Result::Cancelled)
+    {
+        return;
+    }
+    if (status != Updater::Result::Ok)
+    {
+        // (a download in advance just failed: "Update" tries again)
+        if (m_updateAccepted)
+        {
+            m_updateAccepted = false;
+            HideUpdateBanner();
+            ShowUpdateError(result);
+        }
+        return;
+    }
+    m_readyPath = path;
+    m_readyKind = kind;
+    m_readyHash = sha256;
+    UpdateUpdateEntries();
+
+    if (m_updateAccepted)
+    {
+        ProceedUpdate();
+    }
+}
+
+// The downloaded update waits in %TEMP% until "Update" is clicked and nothing plays, maybe for hours: it's run only
+// if it's still the file which has been checked.
+static bool IsCheckedUpdate(const QString& path, const QString& sha256)
+{
+    return !sha256.isEmpty() && QString::fromStdString(Updater::Sha256OfFile(path.toStdWString())) == sha256;
+}
+
+// Prepares the installation of the downloaded update. The music isn't interrupted: it's installed once nothing plays.
+//  - installed with the setup: the setup is started then (Windows asks for administrator rights); once it runs with
+//    them, it tells so (the ready file), Sonora Play quits, the setup installs and starts it again
+//  - portable: the exe is replaced right away (the running one goes on), Sonora Play starts the new one when it quits
+void MainDlg::ProceedUpdate()
+{
+    m_updateAccepted = false;
+
+    if (m_readyPath.isEmpty() || m_dialogClosed || m_updatePending)
+    {
+        return;
+    }
+    if (static_cast<Updater::Kind>(m_readyKind) == Updater::Kind::Portable)
+    {
+        if (!IsCheckedUpdate(m_readyPath, m_readyHash))
+        {
+            spdlog::warn("update: the downloaded file has changed since it was checked");
+            QFile::remove(m_readyPath);
+            m_readyPath.clear();
+            HideUpdateBanner();
+            ShowUpdateError(static_cast<int>(Updater::Result::ChecksumFailed));
+            return;
+        }
+        wchar_t exe[MAX_PATH * 2]{};
+        ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+        wstring error;
+
+        if (!Updater::ReplacePortableExe(m_readyPath.toStdWString(), exe, m_updateVersion.toStdString(), error))
+        {
+            spdlog::warn("update: {}", QString::fromStdWString(error).toStdString());
+            HideUpdateBanner();
+            ShowUpdateError(-1);
+            return;
+        }
+        spdlog::info("update: the exe has been replaced by {}", m_updateVersion.toStdString());
+
+        // (the new exe is in place: it's the one which starts next time, also if the user quits meanwhile)
+        VariantValue::Key("UpdateInstalling").Set(m_config, m_updateVersion.toStdString());
+        PersistSettings();
+    }
+    m_updatePending = true;
+    UpdateUpdateEntries();
+
+    // when did something play last? (with a sender connected, always 10 s of quiet: not right away between two
+    // tracks or while it buffers)
+    m_updateClock.start();
+    m_lastPlayingMs = m_isPlaying || m_sessionActive ? 0 : -UpdateIdleDelayMs;
+
+    if (!m_updateIdleTimer)
+    {
+        m_updateIdleTimer = new QTimer(this);
+        m_updateIdleTimer->setInterval(1000);
+        connect(m_updateIdleTimer, &QTimer::timeout, this, [this]() { CheckUpdateIdle(); });
+    }
+    m_updateIdleTimer->start();
+    CheckUpdateIdle();
+
+    if (m_updatePending && !m_setupProcess)
+    {
+        // music plays: "installs as soon as the music stops" (and "Install now")
+        ShowUpdateBanner();
+        QTimer::singleShot(10000, this, [this]()
+            {
+                if (m_updateBanner && m_updateBanner->GetMode() == ui::UpdateBanner::Mode::Waiting)
+                {
+                    HideUpdateBanner();
+                }
+            });
+    }
+}
+
+// (timer) the update waits until nothing has played for a while: paused, stopped, or no sender;
+// then, the setup runs: Sonora Play quits once the setup has administrator rights
+void MainDlg::CheckUpdateIdle()
+{
+    if (!m_updatePending)
+    {
+        return;
+    }
+    if (m_setupProcess)
+    {
+        if (QFileInfo::exists(QString::fromStdWString(Updater::SetupReadyFile())))
+        {
+            spdlog::info("update: the setup runs, quitting for it");
+            QuitForUpdate();
+        }
+        else if (Updater::HasEnded(m_setupProcess))
+        {
+            // the user has said no to Windows (or the setup couldn't start): offered again, quietly
+            spdlog::info("update: the setup has ended without installing");
+            Updater::CloseProcess(m_setupProcess);
+            m_updatePending = false;
+            VariantValue::Key("UpdateInstalling").Remove(m_config);
+            PersistSettings();
+
+            if (m_updateIdleTimer)
+            {
+                m_updateIdleTimer->stop();
+            }
+            UpdateUpdateEntries();
+            ShowUpdateBanner();
+        }
+        return;
+    }
+    const qint64 now = m_updateClock.elapsed();
+
+    if (m_isPlaying)
+    {
+        m_lastPlayingMs = now;
+        return;
+    }
+    // (a short gap between two tracks doesn't count)
+    if (now - m_lastPlayingMs >= UpdateIdleDelayMs)
+    {
+        spdlog::info("update: nothing plays, installing {}", m_updateVersion.toStdString());
+        FinishUpdate();
+    }
+}
+
+// installs now: starts the setup (then waits until it runs, see CheckUpdateIdle), or quits for the new exe
+void MainDlg::FinishUpdate()
+{
+    if (!m_updatePending || m_dialogClosed || m_setupProcess)
+    {
+        return;
+    }
+    if (static_cast<Updater::Kind>(m_readyKind) == Updater::Kind::Portable)
+    {
+        wchar_t exe[MAX_PATH * 2]{};
+        ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+        m_relaunchCommand = L"\"" + wstring(exe) + L"\"" + RelaunchArguments();
+        QuitForUpdate();
+        return;
+    }
+    if (!IsCheckedUpdate(m_readyPath, m_readyHash))
+    {
+        // (nothing which has been put in its place is started, least of all with administrator rights)
+        spdlog::warn("update: the downloaded setup has changed since it was checked");
+        QFile::remove(m_readyPath);
+        m_readyPath.clear();
+        m_updatePending = false;
+
+        if (m_updateIdleTimer)
+        {
+            m_updateIdleTimer->stop();
+        }
+        HideUpdateBanner();
+        UpdateUpdateEntries();
+        ShowUpdateError(static_cast<int>(Updater::Result::ChecksumFailed));
+        return;
+    }
+    const wstring readyFile = Updater::SetupReadyFile();
+    ::DeleteFileW(readyFile.c_str());
+
+    if (m_updateBanner)
+    {
+        // (Windows asks for administrator rights now)
+        m_updateBanner->SetMode(ui::UpdateBanner::Mode::Message, GetString(StringID::UPDATE_AVAILABLE_TITLE),
+            GetString(StringID::UPDATE_INSTALLING));
+        m_updateBanner->show();
+    }
+    VariantValue::Key("UpdateInstalling").Set(m_config, m_updateVersion.toStdString());
+    PersistSettings();
+
+    spdlog::info("update: starting the setup of {}", m_updateVersion.toStdString());
+    unsigned long error = 0;
+
+    if (!Updater::StartInstaller(m_readyPath.toStdWString(), Updater::InstallerArguments(readyFile, RelaunchArguments(false)),
+        m_setupProcess, error))
+    {
+        spdlog::warn("update: the setup didn't start ({})", error);
+        VariantValue::Key("UpdateInstalling").Remove(m_config);
+        PersistSettings();
+        m_updatePending = false;
+
+        if (m_updateIdleTimer)
+        {
+            m_updateIdleTimer->stop();
+        }
+        HideUpdateBanner();
+        UpdateUpdateEntries();
+        ShowUpdateError(-1);
+    }
+    // (CheckUpdateIdle sees when it runs)
+}
+
+// quits for the update (queued: this may be called from a click on the banner, which is deleted by the shutdown)
+void MainDlg::QuitForUpdate()
+{
+    m_updatePending = false;
+
+    if (m_updateIdleTimer)
+    {
+        m_updateIdleTimer->stop();
+    }
+    HideUpdateBanner();
+    QTimer::singleShot(0, this, [this]() { OnQuit(); });
+}
+
+// the arguments to start again with: this copy's settings ("-config=x"), in the tray if the window is hidden
+std::wstring MainDlg::RelaunchArguments(bool leadingSpace) const
+{
+    wstring arguments;
+
+    if (!m_strConfigName.empty())
+    {
+        arguments += L"-config=" + QString::fromStdString(m_strConfigName).toStdWString();
+    }
+    if (m_isHidden && CanHideToTray())
+    {
+        arguments += (arguments.empty() ? L"" : L" ") + wstring(L"--background");
+    }
+    return arguments.empty() || !leadingSpace ? arguments : L" " + arguments;
+}
+
+std::wstring MainDlg::RelaunchCommand() const
+{
+    return m_relaunchCommand;
+}
+
+// "Remind me later" (or the banner closed): again in a day
+void MainDlg::RemindUpdateLater()
+{
+    HideUpdateBanner();
+
+    if (m_updatePending || m_updateAccepted)
+    {
+        // (it installs once nothing plays anyway; "Update" has been clicked and it's still being downloaded:
+        // closing the banner with the progress doesn't take the click back)
+        return;
+    }
+    VariantValue::Key("UpdateRemindAfter").Set(m_config, static_cast<int64_t>(::time(nullptr)) + 24 * 60 * 60);
+    PersistSettings();
+}
+
+// "Skip this version": not offered again by itself (a newer one is; "Check for updates" still offers it)
+void MainDlg::SkipUpdate()
+{
+    HideUpdateBanner();
+
+    if (m_updatePending)
+    {
+        return;
+    }
+    m_updateAccepted = false;
+    VariantValue::Key("UpdateSkippedVersion").Set(m_config, m_updateVersion.toStdString());
+    PersistSettings();
+
+    if (m_updater)
+    {
+        m_updater->Cancel();
+    }
+    if (!m_readyPath.isEmpty())
+    {
+        QFile::remove(m_readyPath);
+        m_readyPath.clear();
+    }
+    UpdateUpdateEntries();
+}
+
+// "Update to x" in the tray menu and on the About page, while an update is known (and not skipped)
+void MainDlg::UpdateUpdateEntries()
+{
+    const bool skipped = VariantValue::Key("UpdateSkippedVersion").TryGet<string>(m_config).value_or(string{}) ==
+        m_updateVersion.toStdString();
+    const bool available = !m_updateVersion.isEmpty() && (!skipped || m_updatePending);
+
+    if (m_trayUpdateAction)
+    {
+        m_trayUpdateAction->setText(m_updatePending ? GetString(StringID::BUTTON_INSTALL_NOW) :
+            GetString(StringID::MENU_UPDATE_TO).arg(m_updateVersion));
+        m_trayUpdateAction->setVisible(available);
+    }
+    if (m_settingsDlg)
+    {
+        m_settingsDlg->SetUpdateVersion(available ? m_updateVersion : QString{});
+    }
+}
+
+// the update couldn't be downloaded or installed: the release page is the way out
+void MainDlg::ShowUpdateError(int result)
+{
+    int text = StringID::UPDATE_NOT_INSTALLED;
+
+    switch (static_cast<Updater::Result>(result))
+    {
+    case Updater::Result::DownloadFailed:
+        text = StringID::UPDATE_DOWNLOAD_FAILED;
+        break;
+
+    case Updater::Result::ChecksumFailed:
+        text = StringID::UPDATE_CHECKSUM_FAILED;
+        break;
+
+    case Updater::Result::SignatureFailed:
+        text = StringID::UPDATE_SIGNATURE_FAILED;
+        break;
+
+    default:
+        break;
+    }
+    QMessageBox msgBox(m_settingsDlg && m_settingsDlg->isVisible() ? static_cast<QWidget*>(m_settingsDlg.data()) : this);
+    msgBox.setWindowIcon(m_iconApp);
+    msgBox.setIcon(QMessageBox::Warning);
+    msgBox.setText(GetString(text));
+    QPushButton* download = msgBox.addButton(GetString(StringID::BUTTON_DOWNLOAD), QMessageBox::AcceptRole);
+    msgBox.addButton(GetString(StringID::CLOSE), QMessageBox::RejectRole);
+    msgBox.exec();
+
+    if (msgBox.clickedButton() == download && !m_dialogClosed)
+    {
+        OnOpenUrl(m_updateUrl.isEmpty() ? ToQString(AppInfo::ReleasesUrl) : m_updateUrl);
+    }
+}
+
+// after the restart of an update: tells that it has been installed, removes what it left behind
+void MainDlg::CheckFinishedUpdate()
+{
+    if (m_dialogClosed)
+    {
+        return;
+    }
+    wchar_t exe[MAX_PATH * 2]{};
+    ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+
+    // (not while an update is on its way)
+    if (!m_updatePending && !(m_updater && m_updater->IsBusy()))
+    {
+        Updater::CleanUp(exe);
+    }
+    const auto installing = VariantValue::Key("UpdateInstalling").TryGet<string>(m_config);
+
+    if (!installing.has_value())
+    {
+        return;
+    }
+    VariantValue::Key("UpdateInstalling").Remove(m_config);
+    PersistSettings();
+
+    if (UpdateChecker::CompareVersions(*installing, AppInfo::Version) != 0)
+    {
+        spdlog::warn("update: {} wasn't installed, this is {}", *installing, AppInfo::Version);
+        return;
+    }
+    spdlog::info("update: {} has been installed", AppInfo::Version);
+    const QString title = ToQString(AppInfo::Name);
+    const QString text = GetString(StringID::UPDATE_DONE).arg(ToQString(AppInfo::Version));
 
     if (m_bUseWinToast)
     {
+        WinToastTemplate toastMessage(WinToastTemplate::Text02);
+        toastMessage.setTextField(title.toStdWString(), WinToastTemplate::FirstLine);
+        toastMessage.setTextField(text.toStdWString(), WinToastTemplate::SecondLine);
+        toastMessage.setAudioOption(WinToastTemplate::AudioOption::Silent);
+
         // Note: the handler is owned by WinToast and may outlive this dialog,
         // its callbacks are invoked on a WinRT thread.
-        class UpdateToastHandler
+        class DoneToastHandler
             : public IWinToastHandler
         {
         public:
-            UpdateToastHandler(const QString& releaseUrl, shared_ptr<ToastActivationTarget> target)
-                : m_url{ releaseUrl }
-                , m_target{ std::move(target) }
+            explicit DoneToastHandler(shared_ptr<ToastActivationTarget> target)
+                : m_target{ std::move(target) }
             {
             }
 
         protected:
-            // WinToast Events implementation
             void toastActivated() const override
             {
-                Open();
+                Activate();
             }
 
             void toastActivated(int) const override
             {
-                // the "Download" button
-                Open();
+                Activate();
             }
 
             void toastActivated(std::wstring) const override
             {
-                Open();
+                Activate();
             }
 
             void toastDismissed(WinToastDismissalReason) const override
@@ -3817,36 +5142,24 @@ void MainDlg::ShowUpdateNotification(const QString& version, const QString& url)
             }
 
         private:
-            void Open() const noexcept
+            void Activate() const noexcept
             {
                 if (m_target)
                 {
-                    m_target->OpenUrl(m_url);
+                    m_target->Activate();
                 }
             }
 
-        private:
-            const QString m_url;
             const shared_ptr<ToastActivationTarget> m_target;
         };
-
-        WinToastTemplate toastMessage(WinToastTemplate::Text02);
-
-        toastMessage.setTextField(title.toStdWString(), WinToastTemplate::FirstLine);
-        toastMessage.setTextField(text.toStdWString(), WinToastTemplate::SecondLine);
-        toastMessage.addAction(GetString(StringID::BUTTON_DOWNLOAD).toStdWString());
-
-        // (WinToast owns the handler, also if it fails)
-        if (WinToast::instance()->showToast(toastMessage, new UpdateToastHandler(url, m_toastActivationTarget)) >= 0)
+        if (WinToast::instance()->showToast(toastMessage, new DoneToastHandler(m_toastActivationTarget)) >= 0)
         {
             return;
         }
-        spdlog::error("WinToast::showToast failed");
     }
     if (m_systemTray && m_systemTray->isVisible() && QSystemTrayIcon::supportsMessages())
     {
-        // a click on the message opens the release page
-        m_trayMessageUrl = url;
+        m_trayMessageUrl.clear();
         m_systemTray->showMessage(title, text, m_iconApp);
     }
 }

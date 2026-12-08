@@ -471,11 +471,21 @@ void SettingsDlg::CreateReceiverPage()
     connect(m_password, &QLineEdit::textChanged, this, [this]() { UpdateDynamicParts(); });
     connect(m_password, &QLineEdit::editingFinished, this, [this]() { NotifyChanged(); });
 
-    m_airPlay2 = toggle(m_initial.airPlay2);
+    // the iPhone sends all its sound to an AirPlay 1 receiver, to an AirPlay 2 one only the app it was chosen in
+    m_airPlay2 = new ui::SegmentedControl;
+    m_airPlay2->AddItem(S(StringID::AIRPLAY_MODE_ALL), false);
+    m_airPlay2->AddItem(QStringLiteral("AirPlay 2"), true);
+    m_airPlay2->SetCurrentIndex(m_initial.airPlay2 && m_initial.airPlay2Supported ? 1 : 0);
+    m_airPlay2->SetGroupName(S(StringID::LABEL_AIRPLAY_MODE));
     // AirPlay 2 requires FFmpeg for audio decoding
     m_airPlay2->setEnabled(m_initial.airPlay2Supported);
-    m_airPlay2Row = AddRow(Page::Receiver, card, QStringLiteral("AirPlay 2"), m_airPlay2, S(StringID::SUBTITLE_AIRPLAY2),
+    m_airPlay2Row = AddRow(Page::Receiver, card, S(StringID::LABEL_AIRPLAY_MODE), m_airPlay2, S(StringID::SUBTITLE_AIRPLAY2),
         S(StringID::HELP_AIRPLAY2));
+    connect(m_airPlay2, &ui::ChoiceGroup::Activated, this, [this]()
+        {
+            UpdateDynamicParts();
+            NotifyChanged();
+        });
 
     // network
     card = AddGroup(layout, S(StringID::GROUP_NETWORK));
@@ -515,9 +525,18 @@ void SettingsDlg::CreateSoundPage()
 
     m_exclusive = new ui::ToggleSwitch;
     m_exclusive->setChecked(m_initial.exclusive);
-    AddRow(Page::Sound, card, S(StringID::LABEL_EXCLUSIVE_MODE), m_exclusive, S(StringID::SUBTITLE_EXCLUSIVE),
+    m_exclusiveRow = AddRow(Page::Sound, card, S(StringID::LABEL_EXCLUSIVE_MODE), m_exclusive, S(StringID::SUBTITLE_EXCLUSIVE),
         S(StringID::HELP_EXCLUSIVE));
-    connect(m_exclusive, &QAbstractButton::toggled, this, [this]() { NotifyChanged(); });
+    connect(m_exclusive, &QAbstractButton::toggled, this, [this](bool on)
+        {
+            if (!on)
+            {
+                // (turned on again, every device is tried again)
+                m_initial.exclusiveNote.clear();
+            }
+            UpdateDynamicParts();
+            NotifyChanged();
+        });
 
     // latency: the presets, the start buffer by hand with "Custom"
     card = AddGroup(layout, S(StringID::LABEL_LATENCY));
@@ -817,71 +836,113 @@ void SettingsDlg::CreateAboutPage()
     QVBoxLayout* layout = nullptr;
     QScrollArea* area = AddPage(Page::About, PageTitle(Page::About), layout);
     QWidget* content = area->widget();
-    layout->addSpacing(18);
+    layout->addSpacing(14);
 
-    // the app: icon, name, version, "Check for updates"
+    const QString version = QString::fromUtf8(AppInfo::Version);
+    const QString repositoryUrl = QString::fromUtf8(AppInfo::RepositoryUrl);
+    const auto openUrl = [](const QString& url) { QDesktopServices::openUrl(QUrl(url)); };
+
+    // the app: the record, the name, the version, the author, "Check for updates"
     {
         auto* card = new ui::Card(content);
         auto* row = new QWidget;
         auto* rowLayout = new QHBoxLayout(row);
-        rowLayout->setContentsMargins(20, 18, 20, 18);
-        rowLayout->setSpacing(18);
+        rowLayout->setContentsMargins(22, 20, 22, 20);
+        rowLayout->setSpacing(20);
 
-        auto* icon = new QLabel(row);
-        icon->setPixmap(ui::AppIcon::Icon().pixmap(QSize(64, 64), devicePixelRatioF()));
-        icon->setFixedSize(64, 64);
-        icon->setAccessibleName(QString::fromUtf8(AppInfo::Name));
-        rowLayout->addWidget(icon);
+        constexpr int recordSize = 88;
+        auto* record = new QLabel(row);
+        record->setFixedSize(recordSize, recordSize);
+        QPixmap recordPixmap = QPixmap::fromImage(ui::AppIcon::Render(qRound(recordSize * devicePixelRatioF())));
+        recordPixmap.setDevicePixelRatio(devicePixelRatioF());
+        record->setPixmap(recordPixmap);
+        record->setAccessibleName(QString::fromUtf8(AppInfo::Name));
+        rowLayout->addWidget(record, 0, Qt::AlignVCenter);
 
         auto* texts = new QVBoxLayout;
         texts->setSpacing(2);
+        texts->addStretch(1);
+
         auto* name = new QLabel(QString::fromUtf8(AppInfo::Name), row);
-        name->setFont(ui::Theme::Font(ui::TextStyle::Title));
+        name->setFont(ui::Theme::Font(ui::TextStyle::LargeTitle));
         texts->addWidget(name);
-        auto* version = new QLabel(S(StringID::ABOUT_VERSION).arg(QString::fromUtf8(AppInfo::Version)) + QStringLiteral(" · ") +
-            S(StringID::ABOUT_TAGLINE), row);
-        version->setWordWrap(true);
-        SetTextColor(version, c.textSecondary);
-        texts->addWidget(version);
-        rowLayout->addLayout(texts, 1);
+
+        auto* details = new QLabel(S(StringID::ABOUT_VERSION).arg(version) + QStringLiteral(" · ") + S(StringID::ABOUT_TAGLINE), row);
+        details->setWordWrap(true);
+        SetTextColor(details, c.textSecondary);
+        texts->addWidget(details);
+
+        const QString authorName = QString::fromUtf8(AppInfo::Author);
+        auto* by = new QLabel(S(StringID::ABOUT_BY).arg(QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:none\">%3</a>")
+            .arg(QString::fromUtf8(AppInfo::AuthorUrl), c.accentText.name(), authorName.toHtmlEscaped())), row);
+        by->setTextFormat(Qt::RichText);
+        by->setOpenExternalLinks(true);
+        by->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        by->setAccessibleName(S(StringID::ABOUT_BY).arg(authorName));
+        SetTextColor(by, c.textSecondary);
+        texts->addWidget(by);
+        texts->addSpacing(12);
 
         auto* updates = new QPushButton(PlainMenuText(S(StringID::MENU_CHECK_UPDATES)), row);
         updates->setAutoDefault(false);
-        connect(updates, &QPushButton::clicked, this, &SettingsDlg::CheckUpdatesRequested);
-        rowLayout->addWidget(updates);
+        m_updatesButton = updates;
+        connect(updates, &QPushButton::clicked, this, [this]()
+            {
+                if (m_updateVersion.isEmpty())
+                {
+                    emit CheckUpdatesRequested();
+                }
+                else
+                {
+                    emit InstallUpdateRequested();
+                }
+            });
+        texts->addWidget(updates, 0, Qt::AlignLeft);
+        texts->addStretch(1);
+        rowLayout->addLayout(texts, 1);
 
         card->AddRow(row);
         layout->addWidget(card);
     }
     layout->addSpacing(4);
 
-    // the project, the protocols, where it comes from
+    // help and feedback
     {
-        auto* card = new ui::Card(content);
-        const QString repositoryUrl = QString::fromUtf8(AppInfo::RepositoryUrl);
-        const QString repositoryText = QString(repositoryUrl).remove(QStringLiteral("https://"));
+        auto* card = AddGroup(layout, S(StringID::GROUP_HELP));
+        const auto addLink = [this, card](const QString& title, const QString& subtitle, auto action)
+        {
+            auto* row = new ui::NavigationRow(title);
+            row->SetSubtitle(subtitle);
+            card->AddRow(row);
+            connect(row, &QAbstractButton::clicked, this, action);
+            m_entries.push_back({ Page::About, title, subtitle, {}, row });
+            return row;
+        };
+        addLink(S(StringID::REPORT_PROBLEM), S(StringID::REPORT_PROBLEM_SUBTITLE), [this]() { emit ReportProblemRequested(); });
+        addLink(S(StringID::SUGGEST_IDEA), S(StringID::SUGGEST_IDEA_SUBTITLE), [openUrl, repositoryUrl]()
+            {
+                openUrl(repositoryUrl + QStringLiteral("/issues/new?template=feature_request.yml"));
+            });
+        addLink(S(StringID::UPDATE_RELEASE_NOTES), S(StringID::WHATS_NEW_SUBTITLE).arg(version), [openUrl, repositoryUrl, version]()
+            {
+                openUrl(repositoryUrl + QStringLiteral("/releases/tag/v") + version);
+            });
+        addLink(S(StringID::STAR_PROJECT), S(StringID::STAR_PROJECT_SUBTITLE), [openUrl, repositoryUrl]() { openUrl(repositoryUrl); });
+    }
 
+    // the project
+    {
+        auto* card = AddGroup(layout, QString::fromUtf8(AppInfo::Name));
+        const QString repositoryText = QString(repositoryUrl).remove(QStringLiteral("https://"));
         auto* link = new QLabel(QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:none\">%3</a>")
             .arg(repositoryUrl, c.accentText.name(), repositoryText.toHtmlEscaped()));
         link->setTextFormat(Qt::RichText);
         link->setOpenExternalLinks(true);
         link->setTextInteractionFlags(Qt::TextBrowserInteraction);
         link->setAccessibleName(repositoryText);
-
-        // the author first
-        const QString authorUrl = QString::fromUtf8(AppInfo::AuthorUrl);
-        const QString authorName = QString::fromUtf8(AppInfo::Author);
-        auto* author = new QLabel(QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:none\">%3</a>")
-            .arg(authorUrl, c.accentText.name(), authorName.toHtmlEscaped()));
-        author->setTextFormat(Qt::RichText);
-        author->setOpenExternalLinks(true);
-        author->setTextInteractionFlags(Qt::TextBrowserInteraction);
-        author->setAccessibleName(authorName);
-        card->AddRow(new ui::Row(S(StringID::ABOUT_AUTHOR), author));
         card->AddRow(new ui::Row(S(StringID::ABOUT_PROJECT_PAGE), link));
         card->AddRow(new ui::Row(S(StringID::ABOUT_PROTOCOLS), ValueLabel(S(StringID::ABOUT_PROTOCOLS_VALUE))));
         card->AddRow(new ui::Row(S(StringID::ABOUT_BASED_ON), ValueLabel(QStringLiteral("ShairportQt"))));
-        layout->addWidget(card);
     }
 
     // credits (names and projects aren't translated)
@@ -1047,6 +1108,17 @@ void SettingsDlg::SetSearchText(const QString& text)
     m_search->setText(text);
 }
 
+void SettingsDlg::SetUpdateVersion(const QString& version)
+{
+    m_updateVersion = version;
+
+    if (m_updatesButton)
+    {
+        m_updatesButton->setText(version.isEmpty() ? PlainMenuText(m_getString(StringID::MENU_CHECK_UPDATES)) :
+            m_getString(StringID::MENU_UPDATE_TO).arg(version));
+    }
+}
+
 void SettingsDlg::SetMiniPlayerCorner(int corner)
 {
     if (m_miniCorner)
@@ -1064,7 +1136,7 @@ void SettingsDlg::Reload(const SettingsValues& values)
     m_password->setText(values.password);
     m_password->setEchoMode(QLineEdit::Password);
     m_requirePassword->setChecked(values.hasPassword);
-    m_airPlay2->setChecked(values.airPlay2);
+    m_airPlay2->SetCurrentIndex(values.airPlay2 && values.airPlay2Supported ? 1 : 0);
     m_airPlay2->setEnabled(values.airPlay2Supported);
     m_dnsSd->setCurrentIndex(values.forceNativeDnsSD ? 0 : 1);
 
@@ -1141,7 +1213,8 @@ SettingsValues SettingsDlg::Values() const
     values.apName = name.isEmpty() ? m_initial.apName : name;
     values.password = m_password->text();
     values.hasPassword = m_requirePassword->isChecked() && !values.password.isEmpty();
-    values.airPlay2 = m_airPlay2->isChecked();
+    // (without FFmpeg the setting stays as it is)
+    values.airPlay2 = m_initial.airPlay2Supported ? m_airPlay2->CurrentData().toBool() : m_initial.airPlay2;
     values.forceNativeDnsSD = m_dnsSd->currentData().toString() == QStringLiteral("system");
 
     values.audioDevice = m_device->currentData().toString();
@@ -1181,8 +1254,14 @@ void SettingsDlg::UpdateDynamicParts()
     m_passwordRow->SetSubtitle(requirePassword && m_password->text().isEmpty() ? S(StringID::SUBTITLE_PASSWORD_EMPTY) : S(StringID::SUBTITLE_PASSWORD));
 
     // a password turns AirPlay 2 off
+    const bool airPlay2 = m_airPlay2->CurrentData().toBool();
     m_airPlay2Row->SetSubtitle(!m_initial.airPlay2Supported ? S(StringID::SUBTITLE_AIRPLAY2_UNAVAILABLE) :
-        (requirePassword && m_airPlay2->isChecked() ? S(StringID::LABEL_AIRPLAY2_PASSWORD_NOTE) : S(StringID::SUBTITLE_AIRPLAY2)));
+        !airPlay2 ? S(StringID::SUBTITLE_AIRPLAY_ALL) :
+        requirePassword ? S(StringID::LABEL_AIRPLAY2_PASSWORD_NOTE) : S(StringID::SUBTITLE_AIRPLAY2));
+
+    // exclusive mode: where it doesn't work
+    m_exclusiveRow->SetSubtitle(m_exclusive->isChecked() && !m_initial.exclusiveNote.isEmpty() ? m_initial.exclusiveNote :
+        S(StringID::SUBTITLE_EXCLUSIVE));
 
     // latency: "Custom" keeps the device buffer of the settings
     const auto preset = static_cast<LatencyPreset>(m_latency->CurrentData().toInt());

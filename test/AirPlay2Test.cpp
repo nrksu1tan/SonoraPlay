@@ -1053,6 +1053,11 @@ TEST(AirPlay2, DISABLED_ServeForManualTesting)
     VariantValue::Key("StartFill").Set(config, 500);
     VariantValue::Key("EnableAirPlay2").Set(config, true);
 
+    // AP2_MUTE=1: plays muted (e.g. while somebody works at the PC)
+    if (getenv("AP2_MUTE"))
+    {
+        VariantValue::Key("Volume").Set(config, static_cast<int64_t>(-144000));
+    }
     ASSERT_TRUE(Service::IsSupported());
 
     const char* env = getenv("AP2_SERVE_SECONDS");

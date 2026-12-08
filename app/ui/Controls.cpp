@@ -1210,6 +1210,17 @@ namespace ui
         return QSlider::event(event);
     }
 
+    void Slider::mouseDoubleClickEvent(QMouseEvent* event)
+    {
+        if (m_bipolar && event->button() == Qt::LeftButton && minimum() <= 0 && maximum() >= 0)
+        {
+            setValue(0);
+            event->accept();
+            return;
+        }
+        QSlider::mouseDoubleClickEvent(event);
+    }
+
     void Slider::paintEvent(QPaintEvent* event)
     {
         if (HighContrast())

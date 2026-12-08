@@ -218,6 +218,13 @@ void MultimediaStateReceiver::Start() noexcept
                                         sender.IsPlayEnabled(button == Button::Pause);
                                         sender.IsPauseEnabled(button == Button::Play);
                                         sender.PlaybackStatus(button == Button::Play ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
+
+                                        // the worker checks after 3 seconds whether the sender has followed
+                                        {
+                                            const lock_guard<mutex> guard(m_mtx);
+                                            m_work = true;
+                                        }
+                                        m_cv.notify_all();
                                     }
                                     break;
 
@@ -340,9 +347,12 @@ void MultimediaStateReceiver::Start() noexcept
                         // (after a Play/Pause button press, the sender gets 3 seconds to follow)
                         if (sessionChanged || lastPlayPauseButtonPress == 0 || (::time(nullptr)-lastPlayPauseButtonPress) >= 3)
                         {
+                            // (after a button press the overlay shows what was asked for: the real state is
+                            // applied again, also if the sender has ignored the command)
+                            const bool afterButtonPress = lastPlayPauseButtonPress != 0;
                             lastPlayPauseButtonPress = 0;
 
-                            if (sessionChanged || prevIsEnabled != isEnabled || prevIsPlaying != isPlaying)
+                            if (afterButtonPress || sessionChanged || prevIsEnabled != isEnabled || prevIsPlaying != isPlaying)
                             {
                                 spdlog::debug("SystemMediaTransportControls changes enabled to {}, playing to {} and session to {}",
                                     isEnabled, isPlaying, hasSession);

@@ -737,3 +737,70 @@ TEST_F(DspTest, ResetKeepsWorking)
     EXPECT_TRUE(AllFinite(mono));
     EXPECT_GT(Rms(mono, 1, 0, 48000, 96000), 0.01);
 }
+
+TEST_F(DspTest, TheResponseForADisplayIsTheSound)
+{
+    Dsp::Settings settings;
+    settings.eqEnabled = true;
+    const float gains[Dsp::EqBands] = { 6.f, 4.f, 2.f, 0.f, -1.f, -1.f, 0.f, 2.f, 4.f, 5.f };
+    copy(begin(gains), end(gains), begin(settings.eqGainDb));
+    settings.preampDb = -2.f;
+    Dsp::SetSettings(settings);
+
+    const double freqs[] = { 31.25, 45.0, 125.0, 700.0, 1000.0, 3000.0, 8000.0, 16000.0 };
+    double response[size(freqs)]{};
+
+    for (const int rate : { 44100, 48000, 96000 })
+    {
+        const double level = Dsp::EqResponse(settings, freqs, response, size(freqs), rate);
+
+        // lowered automatically: by more than the preamp, since the bands go up to 6 dB
+        EXPECT_LT(level, -2.0);
+        EXPECT_GT(level, -9.0);
+
+        for (size_t i = 0; i < size(freqs); ++i)
+        {
+            SCOPED_TRACE("rate " + to_string(rate) + ", " + to_string(freqs[i]) + " Hz");
+            EXPECT_NEAR(ToneGainDb(rate, 1, freqs[i]), response[i] + level, 0.3);
+            // nothing above full scale
+            EXPECT_LE(response[i] + level, 0.0);
+        }
+    }
+}
+
+TEST_F(DspTest, TheResponseForADisplayOfSimpleSettings)
+{
+    // flat: nothing
+    Dsp::Settings settings;
+    const double center[] = { 31.25, 1000.0, 16000.0 };
+    double response[3] = { 1.0, 1.0, 1.0 };
+    EXPECT_DOUBLE_EQ(Dsp::EqResponse(settings, center, response, 3), 0.0);
+    EXPECT_DOUBLE_EQ(response[0], 0.0);
+    EXPECT_DOUBLE_EQ(response[1], 0.0);
+    EXPECT_DOUBLE_EQ(response[2], 0.0);
+
+    // one band: its gain at its center, everything lowered by it (also while the equalizer is off: it's shown as on)
+    settings.eqGainDb[5] = 6.f;
+    const double level = Dsp::EqResponse(settings, center, response, 3);
+    EXPECT_NEAR(response[1], 6.0, 0.01);
+    EXPECT_NEAR(response[0], 0.0, 0.1);
+    EXPECT_NEAR(level, -6.0, 0.05);
+
+    // a cut needs no headroom, the preamp alone is the level
+    settings.eqGainDb[5] = -6.f;
+    settings.preampDb = -3.f;
+    EXPECT_NEAR(Dsp::EqResponse(settings, center, response, 3), -3.0, 1e-9);
+    EXPECT_NEAR(response[1], -6.0, 0.01);
+
+    // a preamp above 0 is taken back as far as it would clip
+    settings.preampDb = 6.f;
+    EXPECT_NEAR(Dsp::EqResponse(settings, nullptr, nullptr, 0), 0.0, 0.05);
+
+    // values out of range, no buffers, a bad rate: no harm
+    settings.eqGainDb[0] = 1000.f;
+    settings.eqGainDb[1] = numeric_limits<float>::quiet_NaN();
+    EXPECT_TRUE(isfinite(Dsp::EqResponse(settings, center, response, 3)));
+    EXPECT_NEAR(response[0], 12.0, 0.5);
+    EXPECT_DOUBLE_EQ(Dsp::EqResponse(settings, center, response, 3, 0), 0.0);
+    EXPECT_DOUBLE_EQ(response[0], 0.0);
+}

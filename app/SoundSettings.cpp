@@ -1,9 +1,13 @@
 #include "SoundSettings.h"
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -26,6 +30,8 @@ namespace
     constexpr int ApplyIntervalMs = 50;         // at most 20 updates per second while dragging
     constexpr int BandSliderHeight = 150;
     constexpr int ColumnWidth = 44;
+    constexpr int CurveHeight = 96;
+    constexpr double CurveRangeDb = 15.;        // (neighbouring bands add up to more than 12 dB)
 
     constexpr int BandFrequencies[Dsp::EqBands] = { 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 };
 
@@ -62,6 +68,123 @@ namespace
         SetSecondary(label);
         return label;
     }
+
+    // The response of the equalizer above its sliders: what the bands do together, computed with the filters which play.
+    // Its frequency axis is the one of the sliders below (a band's center is above its slider).
+    class EqCurve
+        : public QWidget
+    {
+    public:
+        explicit EqCurve(QWidget* parent = nullptr)
+            : QWidget(parent)
+        {
+            setObjectName(QStringLiteral("eqCurve"));
+            setFixedHeight(CurveHeight);
+            setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        }
+
+        void SetSettings(const Dsp::Settings& settings)
+        {
+            m_settings = settings;
+            update();
+        }
+
+        // the frequency at a position, the position of a gain (for the painting, and for the tests)
+        double FrequencyAt(double x) const
+        {
+            const double octave = (std::max)(1.0, (width() - ColumnWidth) / static_cast<double>(Dsp::EqBands - 1));
+            return 31.25 * std::pow(2.0, (x - ColumnWidth / 2.0) / octave);
+        }
+
+        double YOf(double db) const
+        {
+            const double half = height() / 2.0;
+            return half - (std::max)(-CurveRangeDb, (std::min)(CurveRangeDb, db)) * (half - 2.0) / CurveRangeDb;
+        }
+
+    protected:
+        void paintEvent(QPaintEvent*) override
+        {
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+
+            const bool highContrast = ui::Theme::Instance().IsHighContrast();
+            const ui::Colors& colors = ui::Palette();
+            const bool enabled = isEnabled();
+            const QColor grid = highContrast ? palette().color(QPalette::WindowText) : colors.separator;
+            const QColor text = highContrast ? palette().color(QPalette::WindowText) : colors.textTertiary;
+            const QColor line = !enabled ? (highContrast ? palette().color(QPalette::Disabled, QPalette::WindowText) : colors.textTertiary) :
+                (highContrast ? palette().color(QPalette::Highlight) : colors.accent);
+            const double w = width();
+
+            // the grid: 0 dB, and every 6 dB
+            QFont font = ui::Theme::Font(ui::TextStyle::Footnote);
+            font.setPixelSize(10);
+            painter.setFont(font);
+
+            for (const int db : { -12, -6, 0, 6, 12 })
+            {
+                const double y = std::round(YOf(db)) + 0.5;
+                QColor color = grid;
+
+                if (db != 0 && !highContrast)
+                {
+                    color.setAlphaF(color.alphaF() * 0.55f);
+                }
+                painter.setPen(QPen(color, 1));
+                painter.drawLine(QPointF(0, y), QPointF(w, y));
+            }
+            painter.setPen(text);
+            painter.drawText(QRectF(0, YOf(12) + 1, 30, 12), Qt::AlignLeft | Qt::AlignTop, QStringLiteral("+12"));
+            painter.drawText(QRectF(0, YOf(-12) - 13, 30, 12), Qt::AlignLeft | Qt::AlignBottom, QStringLiteral("\u221212"));
+
+            // the curve, a point every 2 px
+            const int count = (std::max)(2, static_cast<int>(w / 2) + 1);
+            std::vector<double> frequencies(static_cast<size_t>(count));
+            std::vector<double> response(static_cast<size_t>(count));
+
+            for (int i = 0; i < count; ++i)
+            {
+                const double x = i * (w - 1) / (count - 1);
+                frequencies[static_cast<size_t>(i)] = (std::max)(10.0, (std::min)(20000.0, FrequencyAt(x)));
+            }
+            Dsp::EqResponse(m_settings, frequencies.data(), response.data(), response.size());
+
+            QPainterPath path;
+
+            for (int i = 0; i < count; ++i)
+            {
+                const QPointF point(i * (w - 1) / (count - 1), YOf(response[static_cast<size_t>(i)]));
+
+                if (i == 0)
+                {
+                    path.moveTo(point);
+                }
+                else
+                {
+                    path.lineTo(point);
+                }
+            }
+            if (enabled && !highContrast)
+            {
+                // filled towards 0 dB: raised and lowered ranges at a glance
+                QPainterPath area = path;
+                area.lineTo(w - 1, YOf(0));
+                area.lineTo(0, YOf(0));
+                area.closeSubpath();
+
+                QColor fill = colors.accent;
+                fill.setAlphaF(0.16f);
+                painter.fillPath(area, fill);
+            }
+            painter.setPen(QPen(line, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(path);
+        }
+
+    private:
+        Dsp::Settings m_settings;
+    };
 }
 
 SoundSettings::SoundSettings(const SharedPtr<IValueCollection>& config, QObject* parent)
@@ -188,9 +311,17 @@ QWidget* SoundSettings::CreateEqualizer(QWidget* parent)
     // the bands: the gain above, the frequency below each slider
     {
         m_bandsPanel = new QWidget;
-        auto* layout = new QHBoxLayout(m_bandsPanel);
-        layout->setContentsMargins(20, 12, 20, 12);
+        auto* panelLayout = new QVBoxLayout(m_bandsPanel);
+        panelLayout->setContentsMargins(20, 14, 20, 12);
+        panelLayout->setSpacing(10);
+
+        m_curve = new EqCurve;
+        panelLayout->addWidget(m_curve);
+
+        auto* layout = new QHBoxLayout;
+        layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
+        panelLayout->addLayout(layout);
 
         for (int band = 0; band < Dsp::EqBands; ++band)
         {
@@ -271,6 +402,7 @@ QWidget* SoundSettings::CreateEqualizer(QWidget* parent)
             if (!m_updatingWidgets)
             {
                 UpdateEnabledState();
+                UpdateResponse();
                 ScheduleApply();
             }
         });
@@ -327,6 +459,7 @@ void SoundSettings::LoadToWidgets(const Dsp::Settings& settings)
     }
     SelectPresetForGains();
     UpdateEnabledState();
+    UpdateResponse();
 
     m_updatingWidgets = false;
 }
@@ -379,6 +512,8 @@ void SoundSettings::OnSliderChanged(int band, int value)
     {
         return;
     }
+    UpdateResponse();
+
     // changed by hand: remembered as "Custom"
     m_customGainsChanged = true;
     SelectPresetForGains();
@@ -440,6 +575,24 @@ void SoundSettings::UpdateEnabledState()
         {
             part->setEnabled(equalizer);
         }
+    }
+}
+
+void SoundSettings::UpdateResponse()
+{
+    const Dsp::Settings settings = ReadFromWidgets();
+
+    if (m_curve)
+    {
+        static_cast<EqCurve*>(m_curve.data())->SetSettings(settings);
+    }
+    if (auto* row = qobject_cast<ui::Row*>(m_preampRow.data()))
+    {
+        // how far the level is lowered on top of the preamp (which is told as long as the equalizer is on)
+        const double automatic = static_cast<double>(settings.preampDb) - Dsp::EqResponse(settings, nullptr, nullptr, 0);
+
+        row->SetSubtitle(settings.eqEnabled && automatic >= 0.05 ?
+            GetString(StringID::SUBTITLE_PREAMP_AUTO).arg(QString::number(automatic, 'f', 1)) : GetString(StringID::SUBTITLE_PREAMP));
     }
 }
 

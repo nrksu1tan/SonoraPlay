@@ -5,8 +5,8 @@
 <h1 align="center">Sonora Play</h1>
 
 <p align="center">
-  <b>An AirPlay receiver for Windows.</b><br>
-  Play music from your iPhone, iPad or Mac on the speakers of your PC.
+  <b>Free AirPlay 2 receiver for Windows 10 and 11.</b><br>
+  Turn your PC into an AirPlay speaker: play music from your iPhone, iPad or Mac on the speakers of your computer.
 </p>
 
 <p align="center">
@@ -24,6 +24,7 @@
   <a href="https://github.com/nrksu1tan/SonoraPlay/releases/latest"><b>Download</b></a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="#features">Features</a> ·
+  <a href="#faq">FAQ</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="#building">Building</a> ·
   <a href="README.ru.md">Русский</a>
@@ -36,9 +37,12 @@
   </picture>
 </p>
 
-Sonora Play shows up in the AirPlay list of your iPhone like any AirPlay speaker. Pick it, and the sound comes out of
-your PC: from Apple Music, Spotify, YouTube, podcasts or any other app. The album art turns on a record while the
-track plays, and you control the playback from the PC, the keyboard or the Windows media overlay.
+**Sonora Play is a free, open-source AirPlay receiver for Windows.** Windows can't receive AirPlay by itself: with
+Sonora Play, your PC shows up in the AirPlay list of your iPhone like any AirPlay speaker. Pick it, and the sound
+comes out of your computer: from Apple Music, Spotify, YouTube, podcasts or any other app. The album art turns on a
+record while the track plays, and you control the playback from the PC, the keyboard or the Windows media overlay.
+
+It supports AirPlay 2 and AirPlay 1, lossless ALAC, and needs nothing but one small app: no iTunes, no account, no ads.
 
 > Coming from **ShairportQt**? Sonora Play is its successor and takes over its settings, see [History](#history).
 
@@ -115,8 +119,10 @@ emulation. Download it from the [Releases page](https://github.com/nrksu1tan/Son
 | `SonoraPlay-<version>-win64.zip` | **Portable.** Unzip it anywhere and run `SonoraPlay.exe`. When Windows Firewall asks, allow access on private networks. |
 | `SHA256SUMS.txt` | The SHA-256 hashes of both files. Compare them with `Get-FileHash <file>` in PowerShell. |
 
-Sonora Play isn't code-signed yet. The first time you start it, Microsoft Defender SmartScreen may show "Windows
-protected your PC": click **More info**, then **Run anyway**.
+Until the releases are code-signed (see [Code signing policy](#code-signing-policy)), Microsoft Defender SmartScreen
+may show "Windows protected your PC" the first time: click **More info**, then **Run anyway**.
+
+Updates install themselves after one click, see [How do I update?](#how-do-i-update)
 
 To uninstall, use **Settings > Apps** in Windows. Your settings stay in `%APPDATA%\Sonora Play` and are used again if
 you install Sonora Play later.
@@ -134,6 +140,54 @@ you install Sonora Play later.
 | <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Quit (closing the window keeps Sonora Play in the tray) |
 
 The media keys (play/pause, next, previous) and the volume keys control the iPhone while it's connected, in any app.
+
+## FAQ
+
+### How do I AirPlay from my iPhone to a Windows PC?
+
+Install Sonora Play on the PC and start it. On the iPhone, open Control Center, tap the AirPlay icon of the music
+controls and choose the PC. Both have to be in the same Wi-Fi or network. See [Getting started](#getting-started).
+
+### Does Windows 10 or Windows 11 support AirPlay?
+
+Not by itself: Windows has no AirPlay receiver. Sonora Play adds one, for audio from the iPhone, iPad and Mac.
+
+### Can I use my PC or laptop as an AirPlay speaker?
+
+Yes, that's what Sonora Play does. The sound plays on whatever your PC plays on: its speakers, headphones, a USB DAC
+or an amplifier connected by HDMI or optical.
+
+### Does it support AirPlay 2?
+
+Yes, AirPlay 2 is on by default, with AirPlay 1 for older devices. With AirPlay 2 the audio is buffered, so playback
+keeps going through a weak Wi-Fi, a phone call or a notification.
+
+### Is the sound lossless?
+
+Apple Music and other apps send ALAC (lossless) or AAC over AirPlay. Sonora Play decodes ALAC without loss and, in its
+exclusive mode, sends the audio to your sound card past the Windows mixer.
+
+### Can I mirror my iPhone screen or play videos on the PC?
+
+No, Sonora Play is for audio. The sound of videos (YouTube and others) plays through it, the picture stays on the
+iPhone.
+
+### Is Sonora Play free? Is it safe?
+
+It's free and open source (GPL-3.0): every line of code is in this repository, and every release is built by GitHub
+Actions from it. Sonora Play has no ads, no account and no tracking, see [Privacy](#privacy).
+
+### How is it different from Shairport4w, ShairportQt or AirServer?
+
+Shairport4w and ShairportQt are its predecessors: Sonora Play continues ShairportQt with AirPlay 2, a new interface,
+sound settings and updates in one click. AirServer is a paid app which also mirrors screens; Sonora Play is free and
+does audio.
+
+### How do I update?
+
+Sonora Play looks for a new version once a day. When there is one, a banner offers it: **Update** downloads it in the
+background and installs it as soon as no music plays, then Sonora Play starts again by itself. **Remind me later**
+asks again in a day, **Skip this version** waits for the next one.
 
 ## Troubleshooting
 
@@ -168,15 +222,6 @@ default, but it doesn't work while a password is set: remove the password in **S
 </details>
 
 <details>
-<summary><b>Does Sonora Play send any data?</b></summary>
-
-Only the sound and the track information go between your devices in your network. Apart from that, Sonora Play asks
-github.com once a day for the latest release, which you can switch off in **Settings > System**. Nothing about you or
-your PC is sent.
-
-</details>
-
-<details>
 <summary><b>Where are the settings and the log?</b></summary>
 
 The settings are in `%APPDATA%\Sonora Play\config.json`. The password and the AirPlay 2 key are encrypted for your
@@ -184,6 +229,28 @@ Windows account. With **Settings > System > Write a log file**, Sonora Play writ
 folder. The button next to it opens the folder. Please attach the log to bug reports.
 
 </details>
+
+## Privacy
+
+Sonora Play doesn't collect, store or send any information about you or your PC.
+
+- The audio and the track information (title, artist, album, cover) go only between your devices in your network.
+- Once a day, Sonora Play asks github.com for the latest release. When you click **Update**, it downloads the new
+  version from github.com. These requests carry nothing but the usual data of a web request (your IP address and
+  "SonoraPlay" as the user agent). You can switch them off in **Settings > System**.
+- Nothing else goes over the internet. The settings stay in `%APPDATA%\Sonora Play` on your PC.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Releases are built by GitHub Actions from this repository (`.github/workflows/build.yaml`). Only release builds of
+  tags are signed, and each signing request is approved by hand.
+- Committers and reviewers: [Nursultan](https://github.com/nrksu1tan)
+- Approvers: [Nursultan](https://github.com/nrksu1tan)
+- Signed files show "SignPath Foundation" as the publisher. The process is described in
+  [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md).
 
 ## Building
 

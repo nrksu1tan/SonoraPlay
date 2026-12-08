@@ -7,6 +7,8 @@
 #include "ui/Controls.h"
 #include "ui/Grouped.h"
 
+#include <QApplication>
+#include <QMouseEvent>
 #include <QPushButton>
 
 #include <memory>
@@ -179,4 +181,124 @@ TEST_F(SoundSettingsTest, ReloadShowsTheConfig)
     ASSERT_NE(normalize, nullptr);
     EXPECT_TRUE(normalize->isChecked());
     EXPECT_EQ(sound->Summary(), S(config, StringID::EQ_PRESET_CUSTOM));
+}
+
+TEST_F(SoundSettingsTest, TheCurveIsAboveTheBands)
+{
+    auto* curve = equalizer->findChild<QWidget*>(QStringLiteral("eqCurve"));
+    ASSERT_NE(curve, nullptr);
+    EXPECT_TRUE(curve->isVisible());
+    EXPECT_GT(curve->height(), 60);
+
+    // the sliders are below it, and as wide as it is
+    for (auto* slider : equalizer->findChildren<ui::Slider*>())
+    {
+        if (slider->orientation() == Qt::Vertical)
+        {
+            EXPECT_GT(slider->mapTo(equalizer, QPoint(0, 0)).y(), curve->mapTo(equalizer, QPoint(0, 0)).y() + curve->height() - 1);
+            EXPECT_GE(slider->mapTo(equalizer, QPoint(0, 0)).x(), curve->mapTo(equalizer, QPoint(0, 0)).x());
+        }
+    }
+    // (it's off: shown, but not active)
+    EXPECT_FALSE(curve->isEnabled());
+    auto* toggle = Toggle(equalizer, StringID::LABEL_EQUALIZER);
+    ASSERT_NE(toggle, nullptr);
+    toggle->click();
+    EXPECT_TRUE(curve->isEnabled());
+}
+
+TEST_F(SoundSettingsTest, TheLoweredLevelIsTold)
+{
+    ui::Row* preamp = FindRow(equalizer, S(config, StringID::LABEL_PREAMP));
+    ASSERT_NE(preamp, nullptr);
+    EXPECT_EQ(preamp->Subtitle()->text(), S(config, StringID::SUBTITLE_PREAMP));
+
+    auto* toggle = Toggle(equalizer, StringID::LABEL_EQUALIZER);
+    ASSERT_NE(toggle, nullptr);
+    toggle->click();
+    EXPECT_EQ(preamp->Subtitle()->text(), S(config, StringID::SUBTITLE_PREAMP));
+
+    ui::Slider* band = nullptr;
+    ui::Slider* preampSlider = nullptr;
+
+    for (auto* slider : equalizer->findChildren<ui::Slider*>())
+    {
+        if (slider->orientation() == Qt::Vertical && !band)
+        {
+            band = slider;
+        }
+        if (slider->orientation() == Qt::Horizontal)
+        {
+            preampSlider = slider;
+        }
+    }
+    ASSERT_NE(band, nullptr);
+    ASSERT_NE(preampSlider, nullptr);
+
+    // a band raised by 6 dB: everything is lowered by 6 dB
+    band->setValue(60);
+    EXPECT_EQ(preamp->Subtitle()->text(), S(config, StringID::SUBTITLE_PREAMP_AUTO).arg(QStringLiteral("6.0")));
+
+    // the preamp takes 4 dB of it
+    preampSlider->setValue(-40);
+    EXPECT_EQ(preamp->Subtitle()->text(), S(config, StringID::SUBTITLE_PREAMP_AUTO).arg(QStringLiteral("2.0")));
+
+    // and all of it
+    preampSlider->setValue(-70);
+    EXPECT_EQ(preamp->Subtitle()->text(), S(config, StringID::SUBTITLE_PREAMP));
+
+    // the equalizer off: nothing is lowered
+    preampSlider->setValue(0);
+    toggle->click();
+    EXPECT_EQ(preamp->Subtitle()->text(), S(config, StringID::SUBTITLE_PREAMP));
+}
+
+TEST_F(SoundSettingsTest, ADoubleClickResetsABand)
+{
+    auto* toggle = Toggle(equalizer, StringID::LABEL_EQUALIZER);
+    ASSERT_NE(toggle, nullptr);
+    toggle->click();
+
+    ui::Slider* band = nullptr;
+
+    for (auto* slider : equalizer->findChildren<ui::Slider*>())
+    {
+        if (slider->orientation() == Qt::Vertical)
+        {
+            band = slider;
+            break;
+        }
+    }
+    ASSERT_NE(band, nullptr);
+    band->setValue(85);
+    sound->Flush();
+    EXPECT_FLOAT_EQ(AppSettings::LoadSoundSettings(config).eqGainDb[0], 8.5f);
+
+    const QPointF at(band->width() / 2.0, 10.0);
+    QMouseEvent click(QEvent::MouseButtonDblClick, at, band->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(band, &click);
+    EXPECT_EQ(band->value(), 0);
+    sound->Flush();
+    EXPECT_FLOAT_EQ(AppSettings::LoadSoundSettings(config).eqGainDb[0], 0.f);
+}
+
+TEST_F(SoundSettingsTest, EveryPresetCanBePicked)
+{
+    auto* presets = equalizer->findChild<ui::ComboBox*>();
+    ASSERT_NE(presets, nullptr);
+    const auto& all = AppSettings::GetEqPresets();
+    ASSERT_GE(all.size(), 12u);
+
+    // (and "Custom")
+    EXPECT_EQ(presets->count(), static_cast<int>(all.size()) + 1);
+
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        const int index = presets->findData(static_cast<int>(i));
+        ASSERT_GE(index, 0);
+        EXPECT_EQ(presets->itemText(index), S(config, all[i].nameId));
+        presets->setCurrentIndex(index);
+        emit presets->activated(index);
+        EXPECT_EQ(sound->Summary(), S(config, all[i].nameId));
+    }
 }

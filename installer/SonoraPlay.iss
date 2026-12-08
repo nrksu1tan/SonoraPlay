@@ -65,6 +65,8 @@ AppCopyright=Copyright (C) 2026 Nursultan. Based on ShairportQt by Frank Friemel
 AppComments=AirPlay audio receiver for Windows, formerly ShairportQt by Frank Friemel
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
+; (the code signing checks the product name and version, see docs/CODE_SIGNING.md)
+VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription={#AppName} Setup
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
@@ -140,7 +142,7 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRuleName}"" dir=in action=allow program=""{app}\{#AppExeName}"" protocol=UDP profile=private,domain enable=yes"; Flags: runhidden; StatusMsg: "{cm:StatusFirewall}"
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; silent update started by the app with /relaunch=1 (see docs/RELEASING.md): start the new version afterwards
-Filename: "{app}\{#AppExeName}"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
+Filename: "{app}\{#AppExeName}"; Parameters: "{param:relaunchargs|}"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRuleName}"""; Flags: runhidden; RunOnceId: "DeleteFirewallRules"
@@ -201,8 +203,15 @@ begin
   end;
 end;
 
+{ /readyfile=<file>: an update started by the app (see docs/RELEASING.md). Setup runs with administrator rights
+  now: the file tells the app to quit, then Setup installs and starts it again. }
 function InitializeSetup(): Boolean;
+var
+  ReadyFile: String;
 begin
+  ReadyFile := ExpandConstant('{param:readyfile|}');
+  if ReadyFile <> '' then
+    SaveStringToFile(ReadyFile, 'ready', False);
   CloseRunningApp(WizardSilent());
   Result := True;
 end;

@@ -20,6 +20,9 @@
 #include "Trim.h"
 
 #include "WindowsMultimediaStateReceiver.h"
+#include "CrashHandler.h"
+#include "Diagnostics.h"
+#include "NetworkCheck.h"
 #include "UiPreview.h"
 #include "ui/AppIcon.h"
 #include "ui/Controls.h"
@@ -68,6 +71,7 @@ static bool g_legacyConfigTakenOver = false;
 //   -debug           debug log level
 //   --ui-preview=<dir>  renders the UI to PNG files and exits
 //   --export-icon=<dir> writes the app icon (SonoraPlay.ico, SonoraPlay.png) and exits
+//   --fix-network    (elevated, started by Sonora Play) lets AirPlay through: the network "private", firewall rules
 //
 // commandline parameters for debugging (Visual Studio):
 // .../.vs/launch.vs.json
@@ -78,6 +82,13 @@ int main(int argc, char** argv)
     // --ui-preview=<dir>: renders the UI to PNG files and exits (no network, no audio)
     for (int nArg = 1; argv && nArg < argc; ++nArg)
     {
+        // --fix-network: the elevated helper of "Fix" (no window, no mutex: Sonora Play itself is running)
+        if (argv[nArg] && (strcmp(argv[nArg], "--fix-network") == 0 || strcmp(argv[nArg], "--fix-network=private") == 0))
+        {
+            wchar_t exe[MAX_PATH * 2]{};
+            ::GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+            return NetworkCheck::RunFix(exe, strcmp(argv[nArg], "--fix-network=private") == 0);
+        }
         if (argv[nArg] && strncmp(argv[nArg], "--ui-preview=", strlen("--ui-preview=")) == 0)
         {
             return RunUiPreview(argc, argv, QString::fromLocal8Bit(argv[nArg] + strlen("--ui-preview=")));
@@ -86,6 +97,13 @@ int main(int argc, char** argv)
         {
             return RunIconExport(argc, argv, QString::fromLocal8Bit(argv[nArg] + strlen("--export-icon=")));
         }
+    }
+
+    // a crash: a minidump and a note in %LOCALAPPDATA%\SonoraPlay\crashes, offered to be reported at the next start
+    // (without the data folder there are no crash reports: "\crashes" alone would be the root of the drive)
+    if (const wstring dataFolder = ::Diagnostics::DataFolder(); !dataFolder.empty())
+    {
+        CrashHandler::Install(dataFolder + L"\\crashes", AppInfo::Version);
     }
 
     // lets the installer (AppMutex) detect a running Sonora Play; the handles are closed by Windows at exit
@@ -188,6 +206,9 @@ int main(int argc, char** argv)
         // make our logger the default-logger
         spdlog::set_default_logger(logger);
 
+        // always: the recent log (info, a few hundred KB) for "Report a problem"
+        ::Diagnostics::EnableRecentLog(strConfigName);
+
         spdlog::info("Starting {} {} ...", AppInfo::Name, AppInfo::Version);
 
         // loading the config
@@ -257,6 +278,26 @@ int main(int argc, char** argv)
 
         // saving the config
         SaveConfig(config);
+
+        // a portable copy has been updated: the new exe starts now that this one has let go of everything
+        if (const wstring relaunch = mainDialog.RelaunchCommand(); !relaunch.empty())
+        {
+            wstring commandLine = relaunch;
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION process{};
+
+            if (::CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+            {
+                ::CloseHandle(process.hThread);
+                ::CloseHandle(process.hProcess);
+                spdlog::info("started the updated exe");
+            }
+            else
+            {
+                spdlog::error("failed to start the updated exe: {}", ::GetLastError());
+            }
+        }
 
         spdlog::info("Terminating with result {}", result);
     }

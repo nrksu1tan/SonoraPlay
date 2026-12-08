@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "installer": the Inno Setup installer of Sonora Play (uploaded by the workflow
+  as a single file, archive: false / skip-decompress: true). Paste it into the SignPath project, see
+  docs/CODE_SIGNING.md. The exe inside has been signed before by the configuration "exe".
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <pe-file path="SonoraPlay-*-setup.exe" product-name="Sonora Play" product-version="${version}">
+    <authenticode-sign hash-algorithm="sha256" description="Sonora Play Setup" description-url="https://github.com/nrksu1tan/SonoraPlay" />
+  </pe-file>
+</artifact-configuration>

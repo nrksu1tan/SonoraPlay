@@ -557,6 +557,10 @@ QLineEdit { background-color: @control; color: @text; border: 1px solid @border;
 QLineEdit:hover { background-color: @controlHover; }
 QLineEdit:focus { background-color: @focusField; border-bottom: 2px solid @accent; padding-bottom: 4px; }
 QLineEdit:disabled { color: @tertiary; }
+QPlainTextEdit { background-color: @control; color: @text; border: 1px solid @border; border-bottom: 1px solid @underline;
+    border-radius: 6px; padding: 4px 6px; selection-background-color: @accent; selection-color: @onAccent; }
+QPlainTextEdit:focus { background-color: @focusField; border-bottom: 2px solid @accent; }
+QPlainTextEdit[readOnly="true"] { background-color: @fill; color: @secondary; border-bottom: 1px solid @border; }
 QScrollArea { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 3px 1px 3px 0px; }
 QScrollBar::handle:vertical { background: @scroll; border-radius: 3px; min-height: 40px; margin: 0px 3px; }
@@ -585,6 +589,7 @@ QComboBox QAbstractItemView::item { min-height: 32px; padding: 0px 8px; border-r
         css.replace(QStringLiteral("@accent"), Css(c.accent));
         css.replace(QStringLiteral("@onAccent"), Css(c.onAccent));
         css.replace(QStringLiteral("@tertiary"), Css(c.textTertiary));
+        css.replace(QStringLiteral("@secondary"), Css(c.textSecondary));
         css.replace(QStringLiteral("@highlight"), Css(c.highlight));
         return css;
     }

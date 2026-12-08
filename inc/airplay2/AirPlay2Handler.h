@@ -57,6 +57,8 @@ namespace AirPlay2
         virtual void OnDacp(const std::string& dacpID, const std::string& activeRemote, const std::string& remoteAddr) = 0;
         // the sender's event channel (AirPlay 2 remote control) became available / unavailable
         virtual void OnRemoteControl(const std::string& /*remoteAddr*/, bool /*available*/) {}
+        // what the sender is, e.g. "iPhone14,2, iPhone OS 18.2, AirPlay 770.8.1" (never its name or IDs)
+        virtual void OnSenderDetails(const std::string& /*remoteAddr*/, const std::string& /*details*/) {}
     };
 
     // the reverse connection the sender opens to our event port: AirPlay 2 senders don't announce

@@ -65,6 +65,7 @@ private:
     void OnPresetSelected(int index);
     void OnReset();
     void UpdateEnabledState();
+    void UpdateResponse();              // the curve, and how far the level is lowered automatically
     void SelectPresetForGains();
     void ScheduleApply();
     void Apply();
@@ -77,6 +78,7 @@ private:
     QPointer<ui::ToggleSwitch>          m_checkEqualizer;
     QPointer<ui::ComboBox>              m_presets;
     QPointer<QWidget>                   m_bandsPanel;
+    QPointer<QWidget>                   m_curve;            // the response above the bands
     QPointer<QWidget>                   m_presetRow;
     QPointer<QWidget>                   m_preampRow;
     QPointer<ui::Slider>                m_sliderPreamp;

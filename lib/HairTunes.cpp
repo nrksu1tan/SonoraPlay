@@ -511,6 +511,7 @@ void HairTunes::RunQueue() noexcept
             if (IsFlushed(seq))
             {
                 // FLUSH (pause, seek, next track, teardown): the sender doesn't want this audio played anymore
+                ++m_statFlushed;
                 PutPacketToPool(move(packet));
                 continue;
             }
@@ -579,6 +580,8 @@ void HairTunes::RunQueue() noexcept
                         // write PCM data to sound-buffer, finally
                         WritePcm(*streamPCM, packet->data(), packet->size(), playAudio.valid(), lostPackets, queuedBytes);
                     }
+                    ++(hasSoundData ? m_statSound : m_statSilent);
+
                     if (hasSoundData)
                     {
                         // update the progress information
@@ -611,6 +614,7 @@ void HairTunes::RunQueue() noexcept
                 {
                     // the frame couldn't be decoded: play it like a lost packet rather than noise
                     spdlog::debug("dropping undecodable packet {}", seq);
+                    ++m_statUndecodable;
                     WritePcm(*streamPCM, nullptr, 0, playAudio.valid(), lostPackets + 1, queuedBytes);
                 }
                 PutPacketToPool(move(packet));
@@ -852,6 +856,62 @@ void HairTunes::Flush(unsigned int seq /*= 0*/) noexcept
     spdlog::info("flushing done - {} packets are queued", m_packetQueue.size());
 }
 
+// m_mtxQueue is held: every 2 s, what has happened to the packets since; logged when it's something else than before
+// (a bug report then shows why nothing was heard: silence from the sender, muted, not decodable, dropped)
+void HairTunes::LogAudioState() noexcept
+{
+    const auto now = chrono::steady_clock::now();
+
+    if (m_statWindow == chrono::steady_clock::time_point{})
+    {
+        m_statWindow = now;
+        return;
+    }
+    if (now - m_statWindow < 2s)
+    {
+        return;
+    }
+    m_statWindow = now;
+
+    const unsigned int received = exchange(m_statReceived, 0u);
+    const unsigned int stale = exchange(m_statStale, 0u);
+    const unsigned int sound = m_statSound.exchange(0);
+    const unsigned int silent = m_statSilent.exchange(0);
+    const unsigned int undecodable = m_statUndecodable.exchange(0);
+    const unsigned int flushed = m_statFlushed.exchange(0);
+    const unsigned int played = sound + silent + undecodable + flushed;
+    int64_t volume = 0;
+
+    try
+    {
+        volume = VariantValue::Key("Volume").Get<int64_t>(m_config);
+    }
+    catch (...)
+    {
+    }
+    enum State { Sound, Muted, Silence, Undecodable, Flushed, Stale, Waiting };
+
+    const State state = stale * 2 > received ? Stale :
+        played == 0 ? Waiting :
+        undecodable * 2 > played ? Undecodable :
+        flushed * 2 > played ? Flushed :
+        sound == 0 ? Silence :
+        volume <= -144000 ? Muted : Sound;
+
+    if (state == m_statState && (state != Sound || volume == m_statVolume))
+    {
+        return;
+    }
+    m_statState = state;
+    m_statVolume = volume;
+
+    static constexpr const char* texts[] = { "sound", "sound, but muted by the sender", "the sender sends silence",
+        "the packets can't be decoded", "the packets are flushed", "the packets are dropped as already played", "nothing is played" };
+
+    spdlog::info("AirPlay 1 audio: {} (in 2 s: {} received, {} with sound, {} silent, {} not decodable, {} flushed, {} dropped; "
+        "volume {:.1f} dB, {} queued)", texts[state], received, sound, silent, undecodable, flushed, stale, volume / 1000., m_packetQueue.size());
+}
+
 const std::string& HairTunes::GetClientID() const noexcept
 {
     return m_clientID;
@@ -870,6 +930,9 @@ void HairTunes::QueuePacket(unique_ptr<RtpPacket>&& p, bool isResendPacket)
 
 		unique_lock<mutex> sync(m_mtxQueue);
 
+        ++m_statReceived;
+        LogAudioState();
+
         if (m_hasLastPlayedSeq && static_cast<short>(nCurSeq - m_lastPlayedSeq) <= 0)
         {
             // This packet was already played (or skipped). It must not be queued again: with a weak
@@ -878,6 +941,7 @@ void HairTunes::QueuePacket(unique_ptr<RtpPacket>&& p, bool isResendPacket)
             // in the sender's retransmit buffer would loop forever.
             if (isResendPacket || ++m_staleLivePackets < MAX_STALE_LIVE_PACKETS)
             {
+                ++m_statStale;
                 spdlog::debug("dropping stale packet {} (last played {})", (long)nCurSeq, (long)m_lastPlayedSeq);
                 return;
             }

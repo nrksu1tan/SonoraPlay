@@ -27,6 +27,14 @@ namespace Dsp
     void SetSettings(const Settings& settings);
     Settings GetSettings();
 
+    // The equalizer as it sounds, for a display (taken as switched on):
+    // - responseDb[i]: the gain of the bands at frequenciesHz[i], without the level below;
+    // - returns the level in dB which is applied to everything: the preamp, lowered automatically as far as the
+    //   loudest point of the response would exceed 0 dB otherwise (so a full-scale tone can't clip).
+    // count may be 0 (just the level). Not for the audio thread (it allocates).
+    double EqResponse(const Settings& settings, const double* frequenciesHz, double* responseDb, size_t count,
+        int sampleRate = 48000) noexcept;
+
     // changes with every SetSettings() call
     uint64_t GetSettingsVersion() noexcept;
 

@@ -260,6 +260,30 @@ namespace Localization::English
 		case StringID::EQ_PRESET_LOUDNESS:
 			return "Loudness"s;
 
+		case StringID::EQ_PRESET_ROCK:
+			return "Rock"s;
+
+		case StringID::EQ_PRESET_POP:
+			return "Pop"s;
+
+		case StringID::EQ_PRESET_ELECTRONIC:
+			return "Electronic"s;
+
+		case StringID::EQ_PRESET_HIPHOP:
+			return "Hip-hop"s;
+
+		case StringID::EQ_PRESET_JAZZ:
+			return "Jazz"s;
+
+		case StringID::EQ_PRESET_CLASSICAL:
+			return "Classical"s;
+
+		case StringID::EQ_PRESET_ACOUSTIC:
+			return "Acoustic"s;
+
+		case StringID::EQ_PRESET_SPEECH:
+			return "Speech and podcasts"s;
+
 		case StringID::EQ_PRESET_CUSTOM:
 			return "Custom"s;
 
@@ -305,13 +329,7 @@ namespace Localization::English
 		case StringID::UPDATE_AVAILABLE_TITLE:
 			return "Update available"s;
 
-		case StringID::UPDATE_AVAILABLE_TEXT:
-			// %1: new version
-			return "Sonora Play %1 is available. Click to open the download page."s;
 
-		case StringID::UPDATE_AVAILABLE_QUESTION:
-			// %1: new version, %2: installed version
-			return "Sonora Play %1 is available (you have %2).\nOpen the download page?"s;
 
 		case StringID::UPDATE_UP_TO_DATE:
 			// %1: installed version
@@ -446,7 +464,7 @@ namespace Localization::English
 			return "10 bands from 31 Hz to 16 kHz"s;
 
 		case StringID::SUBTITLE_PREAMP:
-			return "Lowers the level before the equalizer, so that raised bands don't distort"s;
+			return "Makes everything quieter or louder. It can't distort: what is too much is taken off automatically"s;
 
 		case StringID::EQ_HINT:
 			return "The equalizer works on everything Sonora Play plays, with AirPlay 1 and AirPlay 2. Changes are heard right away."s;
@@ -509,10 +527,43 @@ namespace Localization::English
 			return "Enter a password, otherwise none is required"s;
 
 		case StringID::SUBTITLE_AIRPLAY2:
-			return "Buffered audio from iOS 11, macOS 10.13 and newer. AirPlay 1 always works"s;
+			return "iPhone, iPad and Mac connect via AirPlay 2, older devices via AirPlay 1"s;
 
 		case StringID::SUBTITLE_AIRPLAY2_UNAVAILABLE:
 			return "Not available in this build (FFmpeg is missing)"s;
+
+		case StringID::LABEL_AIRPLAY_MODE:
+			return "AirPlay mode"s;
+
+		case StringID::AIRPLAY_MODE_ALL:
+			return "AirPlay 1 only"s;
+
+		case StringID::SUBTITLE_AIRPLAY_ALL:
+			return "Every device connects via the old AirPlay 1"s;
+
+		case StringID::SCOPE_ALL_SOUND:
+			return "all sound"s;
+
+		case StringID::SCOPE_ONE_APP:
+			return "one app"s;
+
+		case StringID::TOOLTIP_SCOPE_ALL_SOUND:
+			return "The device sends all of its sound"s;
+
+		case StringID::TOOLTIP_SCOPE_ONE_APP:
+			return "The device sends the sound of one app only, its other sounds stay on the device. The device chooses this by itself."s;
+
+		case StringID::INSTANCE_NOT_RESPONDING:
+			return "Sonora Play is running already, but it doesn't respond.\nEnd it in Task Manager, then start Sonora Play again."s;
+
+		case StringID::NOTICE_EXCLUSIVE_REFUSED:
+			return "Exclusive mode doesn't work on \"%1\". Sonora Play plays there through the Windows mixer and doesn't try again: each attempt interrupts the sound of other apps."s;
+
+		case StringID::SUBTITLE_EXCLUSIVE_REFUSED:
+			return "Doesn't work on \"%1\": the sound goes through the Windows mixer there"s;
+
+		case StringID::SUBTITLE_PREAMP_AUTO:
+			return "Lowered by %1 dB automatically, so that the raised bands don't distort"s;
 
 		case StringID::SUBTITLE_DNS_SD:
 			return "How the receiver announces itself on the network"s;
@@ -608,7 +659,7 @@ namespace Localization::English
 			return "Starts without opening the window"s;
 
 		case StringID::SUBTITLE_CHECK_UPDATES:
-			return "A notification when a new version is out"s;
+			return "New versions are installed with one click"s;
 
 		case StringID::SUBTITLE_LANGUAGE:
 			return "Takes effect after a restart"s;
@@ -686,7 +737,7 @@ namespace Localization::English
 			return "The device asks for it the first time it connects. It is stored encrypted with your Windows account and never leaves this PC."s;
 
 		case StringID::HELP_AIRPLAY2:
-			return "iPhone, iPad and Mac with iOS 11, macOS 10.13 or newer connect via AirPlay 2: the audio is buffered ahead, so a weak Wi-Fi causes fewer dropouts, and apps that only offer AirPlay 2 speakers can play here. AirPlay 1 stays available in any case. Changing it restarts the receiver."s;
+			return "AirPlay 2: iPhone, iPad and Mac with iOS 11, macOS 10.13 or newer connect via AirPlay 2, everything older via AirPlay 1. The sound arrives ahead of time, so a weak Wi-Fi causes fewer dropouts, and this PC can play together with other AirPlay 2 speakers. AirPlay 1 only: every device uses the old protocol. Try it if something doesn't play with AirPlay 2. After switching, the receiver restarts and the iPhone finds it again in a few seconds."s;
 
 		case StringID::HELP_DNS_SD:
 			return "How the receiver makes itself known on the network, so that it shows up in the AirPlay list. \"System\" uses the service built into Windows, \"Apple Bonjour\" the Bonjour service, if it is installed (e.g. with iTunes). If the receiver doesn't show up on your iPhone, try the other one. Changing it restarts the receiver."s;
@@ -710,13 +761,13 @@ namespace Localization::English
 			return "For headphones: mixes a little of each channel into the other, as it happens with speakers in a room. Strictly separated stereo (e.g. old recordings) then doesn't sound \"inside the head\". With speakers, leave it off."s;
 
 		case StringID::HELP_EQUALIZER:
-			return "Raises or lowers 10 frequency bands, from the deep bass (31 Hz) to the air (16 kHz). It works on everything Sonora Play plays, the sound of other apps stays as it is. Changes are heard right away."s;
+			return "Raises or lowers 10 frequency bands, from the deep bass (31 Hz) to the air (16 kHz). It works on everything Sonora Play plays, the sound of other apps stays as it is. Changes are heard right away. The curve shows how the equalizer really changes the sound. A double click on a band puts it back to 0 dB."s;
 
 		case StringID::HELP_EQ_PRESET:
 			return "Ready-made settings for the bands. Moving a band yourself switches to \"Custom\", which is kept. \"Reset\" puts all bands back to 0 dB."s;
 
 		case StringID::HELP_PREAMP:
-			return "Lowers the whole signal before the equalizer. Raised bands can make the sound louder than the maximum, which distorts it; set the preamp about as far below zero as your highest band is above."s;
+			return "The level of everything the equalizer plays. Raised bands could make the sound louder than the maximum, which would distort it, so Sonora Play lowers the level by itself, exactly as far as it takes; how far is written below this setting. If the sound got quieter with the equalizer, turn the volume up on the device or in Windows."s;
 
 		case StringID::HELP_MEDIA_CONTROLS:
 			return "The buttons of Sonora Play and the media keys of your keyboard (play/pause, next, previous, volume) control the playback on your iPhone. Switched off, the buttons are inactive and the keys are left to Windows."s;
@@ -761,7 +812,7 @@ namespace Localization::English
 			return "When you start Sonora Play yourself, it goes straight to the tray (or to the taskbar, without a tray icon)."s;
 
 		case StringID::HELP_CHECK_UPDATES:
-			return "Once a day Sonora Play asks github.com for the latest release and tells you about a new version. Nothing about you or this PC is sent, and nothing is installed by itself."s;
+			return "Once a day Sonora Play asks github.com for the latest release. A new version is downloaded in the background and checked (its checksum and signature), then one click installs it and Sonora Play starts again. Nothing is installed without your click, and nothing about you or this PC is sent."s;
 
 		case StringID::HELP_LANGUAGE:
 			return "\"Automatic\" follows the display language of Windows. Missing translations are shown in English. The new language is used after Sonora Play is restarted."s;
@@ -777,6 +828,217 @@ namespace Localization::English
 
 		case StringID::ABOUT_AUTHOR:
 			return "Author"s;
+
+		case StringID::BUTTON_UPDATE:
+			return "Update"s;
+
+
+		case StringID::UPDATE_RELEASE_NOTES:
+			return "What's new"s;
+
+
+
+		case StringID::UPDATE_DOWNLOADING:
+			return "Downloading Sonora Play %1…"s;
+
+		case StringID::UPDATE_INSTALLING:
+			return "Allow the installation when Windows asks."s;
+
+		case StringID::UPDATE_DOWNLOAD_FAILED:
+			return "The update couldn't be downloaded. Check your internet connection, or get it from the release page."s;
+
+		case StringID::UPDATE_CHECKSUM_FAILED:
+			return "The downloaded file is damaged: its checksum doesn't match. Nothing was installed. Please try again."s;
+
+		case StringID::UPDATE_NOT_INSTALLED:
+			return "The update wasn't installed: Windows didn't allow it, or the installer couldn't start."s;
+
+		case StringID::MENU_UPDATE_TO:
+			return "Update to %1"s;
+
+		case StringID::UPDATE_DONE:
+			return "Sonora Play has been updated to %1."s;
+
+		case StringID::UPDATE_SIGNATURE_FAILED:
+			return "The update isn't signed by the publisher of Sonora Play. Nothing was installed."s;
+
+		case StringID::UPDATE_BANNER_TEXT:
+			return "Sonora Play %1 is out (you have %2). It's downloaded in the background and installed when no music plays."s;
+
+		case StringID::UPDATE_WAITING:
+			return "Sonora Play %1 is ready. It installs as soon as the music stops, then Sonora Play starts again by itself."s;
+
+		case StringID::BUTTON_REMIND_LATER:
+			return "Remind me later"s;
+
+		case StringID::BUTTON_SKIP_VERSION:
+			return "Skip this version"s;
+
+		case StringID::BUTTON_INSTALL_NOW:
+			return "Install now"s;
+
+		case StringID::GROUP_HELP:
+			return "Help and feedback"s;
+
+		case StringID::REPORT_PROBLEM:
+			return "Report a problem"s;
+
+		case StringID::REPORT_PROBLEM_SUBTITLE:
+			return "Opens an issue on GitHub, with the version and the system details"s;
+
+		case StringID::SUGGEST_IDEA:
+			return "Suggest an idea"s;
+
+		case StringID::SUGGEST_IDEA_SUBTITLE:
+			return "What should Sonora Play learn next?"s;
+
+		case StringID::WHATS_NEW_SUBTITLE:
+			return "The changes in version %1"s;
+
+		case StringID::STAR_PROJECT:
+			return "Star Sonora Play on GitHub"s;
+
+		case StringID::STAR_PROJECT_SUBTITLE:
+			return "It helps others find it"s;
+
+		case StringID::ABOUT_BY:
+			return "By %1"s;
+
+		case StringID::REPORT_INTRO:
+			return "Describe what happened. GitHub opens with the issue filled in, and you can check it before sending."s;
+
+		case StringID::REPORT_WHAT:
+			return "What happened?"s;
+
+		case StringID::REPORT_WHAT_PLACEHOLDER:
+			return "For example: after a pause of a few minutes, the sound doesn't come back"s;
+
+		case StringID::REPORT_DEVICE:
+			return "Sending device and app"s;
+
+		case StringID::REPORT_DEVICE_PLACEHOLDER:
+			return "For example: iPhone 15, iOS 18.2, Apple Music"s;
+
+		case StringID::REPORT_SYSTEM:
+			return "Add the details of Sonora Play and Windows"s;
+
+		case StringID::REPORT_SYSTEM_HINT:
+			return "Versions and settings, nothing personal."s;
+
+		case StringID::REPORT_LOG_ON:
+			return "The detailed log is on. Attach SonoraPlay.log from this folder to the issue."s;
+
+		case StringID::BUTTON_OPEN_GITHUB:
+			return "Open on GitHub"s;
+
+		case StringID::BUTTON_COPY:
+			return "Copy"s;
+
+		case StringID::REPORT_COPIED:
+			return "Copied"s;
+
+		case StringID::STATUS_PAUSED:
+			return "Paused"s;
+
+		case StringID::REPORT_KIND:
+			return "What's wrong?"s;
+
+		case StringID::KIND_NOT_FOUND:
+			return "Not in the AirPlay list"s;
+
+		case StringID::KIND_NO_SOUND:
+			return "No sound"s;
+
+		case StringID::KIND_STUTTER:
+			return "Sound stutters or drops"s;
+
+		case StringID::KIND_VIDEO:
+			return "Video or screen mirroring"s;
+
+		case StringID::KIND_CONTROL:
+			return "Pause and buttons"s;
+
+		case StringID::KIND_CRASH:
+			return "Closes or freezes"s;
+
+		case StringID::KIND_OTHER:
+			return "Something else"s;
+
+		case StringID::TIP_NOT_FOUND:
+			return "The network and Windows Firewall look fine. Check that the iPhone and this PC are on the same Wi-Fi, and turn Wi-Fi on the iPhone off and on again."s;
+
+		case StringID::TIP_NO_SOUND:
+			return "Check the output device and its volume in the sound settings of Sonora Play."s;
+
+		case StringID::TIP_STUTTER:
+			return "A longer latency usually helps: Settings > Sound > Latency. Wi-Fi far from the router stutters, too."s;
+
+		case StringID::TIP_VIDEO:
+			return "Sonora Play receives sound only: video and screen mirroring aren't supported. If the sound of a video app doesn't come here, try the other AirPlay mode in Settings > Receiver."s;
+
+		case StringID::TIP_CONTROL:
+			return "The buttons work while the iPhone is connected or paused. The log below shows what happened: keep it in the report."s;
+
+		case StringID::BUTTON_FIX:
+			return "Fix"s;
+
+		case StringID::BUTTON_OPEN_SETTINGS:
+			return "Open settings"s;
+
+		case StringID::REPORT_LOG_LINES:
+			return "And the last %1 lines of the log, without addresses and names."s;
+
+		case StringID::REPORT_SHOW:
+			return "Show"s;
+
+		case StringID::REPORT_HIDE:
+			return "Hide"s;
+
+		case StringID::REPORT_CRASH_WHAT:
+			return "Sonora Play closed with an error."s;
+
+		case StringID::REPORT_CRASH_HINT:
+			return "Attach the report file (.dmp) from this folder to the issue."s;
+
+		case StringID::NOTICE_NOT_FOUND_TITLE:
+			return "iPhone may not find Sonora Play"s;
+
+		case StringID::NOTICE_PUBLIC_TEXT:
+			return "This network is public in Windows, so Windows doesn't let AirPlay in. At home, make it private."s;
+
+		case StringID::NOTICE_BLOCKED_TEXT:
+			return "Windows Firewall blocks Sonora Play."s;
+
+		case StringID::NOTICE_NO_RULE_TEXT:
+			return "Windows Firewall has no permission for Sonora Play."s;
+
+		case StringID::NOTICE_VPN_TEXT:
+			return "A VPN is on (%1). If the iPhone doesn't find Sonora Play, turn it off."s;
+
+		case StringID::NOTICE_NO_NETWORK_TEXT:
+			return "This PC isn't connected to a network. Connect it to the same Wi-Fi as the iPhone."s;
+
+		case StringID::BUTTON_MAKE_PRIVATE:
+			return "Make it private"s;
+
+		case StringID::NOTICE_FIX_FAILED:
+			return "It couldn't be fixed: Windows didn't allow the change."s;
+
+		case StringID::NOTICE_FIXED:
+			return "Done. The iPhone can find Sonora Play now."s;
+
+		case StringID::NOTICE_CRASH_TITLE:
+			return "Sonora Play closed with an error last time"s;
+
+		case StringID::NOTICE_CRASH_TEXT:
+			return "A report has been saved. Send it, so the error gets fixed."s;
+
+		case StringID::BUTTON_REPORT:
+			return "Report"s;
+
+		case StringID::NOTICE_CLOSE:
+			return "Close"s;
+
 
 		}
 		throw runtime_error("undefined string-id");

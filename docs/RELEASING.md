@@ -8,6 +8,8 @@ Nothing is built or uploaded by hand.
 - Versions follow `X.Y.Z` (semantic versioning). A release is tagged `vX.Y.Z`.
 - A tag with a suffix, such as `v1.3.0-beta.1` or `v1.3.0-rc.1`, becomes a GitHub pre-release. The in-app update
   check never offers pre-releases.
+- A beta that the app should offer as an update is therefore a normal release (`vX.Y.Z`) whose notes say that
+  it's a beta. 1.3.0 was one.
 - The version in `CMakeLists.txt` (`project(<name> VERSION X.Y.Z ...)`) is the source of truth. The workflow fails
   if the tag doesn't match it: `v1.3.0` needs `VERSION 1.3.0` (or `1.3.0.0`). This keeps the version the app
   reports equal to the release tag. Otherwise the app would offer the same update forever.
@@ -18,6 +20,7 @@ Nothing is built or uploaded by hand.
 |---|---|
 | `CMakeLists.txt` | `project(... VERSION X.Y.Z ...)`. Required, and checked by CI. |
 | `vcpkg.json` | `"version": "X.Y.Z"`. Only metadata, but keep it in sync. |
+| `app/Version.h` | The fallback numbers and string, used only by a build without CMake's definitions. |
 
 The exe's version resource (`app/SonoraPlay.rc`), the About dialog and the update check take the version from
 CMake (`PROJECT_VERSION`, see `app/Version.h`).
@@ -26,6 +29,8 @@ CMake (`PROJECT_VERSION`, see `app/Version.h`).
 
 1. Make sure the latest build of `main` is green.
 2. Bump the version in the files above, commit it to `main` (for example "Release 1.3.0") and push. Wait for CI.
+   To say something above the generated notes, add `docs/release-notes/vX.Y.Z.md` (named after the tag) to the
+   same commit. The app's "What's new" link opens the release page, so users read it.
 3. Tag the commit and push the tag:
 
    ```
@@ -83,15 +88,39 @@ Unauthenticated requests are limited to 60 an hour per IP address, which other p
 Check at most once a day (plus when the user asks), and treat every failure (network error, 403 or 429 for the rate
 limit, 404, unexpected JSON) as "no update", without bothering the user.
 
-To install an update from the app:
+### The update in one click
 
-1. Download the installer to `%TEMP%` and check its SHA-256 against the asset's `digest`, or against its line in
-   the `SHA256SUMS.txt` asset.
-2. Start it with `/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /relaunch=1`. Windows asks for administrator rights
-   (UAC), because Sonora Play is installed for all users. `/VERYSILENT` instead of `/SILENT` also hides the
-   progress window.
-3. Quit right away. The installer waits up to 10 seconds for the app to exit (it watches the app's mutex) and ends
-   it after that. Because of `/relaunch=1`, it starts the new version when it's done, as the user who started it.
+The app (`app/Updater.cpp`, `MainDlg::OfferUpdate` and the functions after it) updates itself:
+
+1. When the check finds a new version, a banner offers it: **Update**, **Remind me later** (`UpdateRemindAfter`: a day
+   later), **Skip this version** (`UpdateSkippedVersion`: until a newer one). "Check for updates" always offers it.
+2. Meanwhile, the release's file is downloaded to `%TEMP%\SonoraPlay-update`: the setup for an installed copy (its
+   uninstaller `unins000.exe`/`.dat` is next to the exe), the zip for a portable one. Only https URLs of `github.com`
+   and `*.githubusercontent.com` are followed. The file's SHA-256 has to match its line in `SHA256SUMS.txt` of the
+   same release; a signed app also requires the same Authenticode publisher.
+3. **Update** waits until nothing has played for 10 seconds (paused, stopped, or no sender): the music is never
+   interrupted. "Install now" (banner, tray) doesn't wait.
+4. Then:
+   - setup: it's started (not with "runas": Inno Setup elevates itself, so the restart with `runasoriginaluser`
+     runs without administrator rights) with
+     `/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /relaunch=1 /readyfile="<%TEMP%\SonoraPlay-update\setup-ready>"`
+     and `/relaunchargs="-config=x --background"` if needed. Windows asks for administrator rights now. Once Setup
+     runs with them, it writes the ready file (`InitializeSetup`), the app quits, Setup installs and starts it again.
+     If the setup ends without the file (the user said no), the update is offered again.
+   - portable: the new exe has been taken out of the zip (`tar.exe`), checked (product name, version, signature) and
+     put in place of the running one (renamed to `SonoraPlay.exe.old`) when **Update** was clicked; the app quits and
+     `main()` starts the new exe with the same arguments.
+5. After the start the app says "Sonora Play has been updated" and removes the downloads and the old exe.
+
+The setup's version resource has to say "Sonora Play" and the release's version, like the exe of the zip. A signed app
+only takes an update signed by the same publisher; once the releases are signed, they have to stay signed.
+
+The older way still works for scripts: `/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /relaunch=1` closes a running app
+(after 10 seconds), installs and starts it again.
+
+To test the update with a build of the current version, pretend an older one:
+`set SONORAPLAY_TEST_VERSION=1.0.0` before starting the exe. Use a copy in a folder of its own and `-config=updatetest`:
+a portable copy replaces its own exe.
 
 ## Installer details
 

@@ -329,6 +329,31 @@ namespace Detail
         UpdateActive();
     }
 
+    double Equalizer::ResponseDb(double frequencyHz) const noexcept
+    {
+        if (m_sampleRate <= 0 || !(frequencyHz > 0.0))
+        {
+            return 0.0;
+        }
+        const double s = std::sin(Pi * std::min(frequencyHz, 0.499 * m_sampleRate) / m_sampleRate);
+        const double phi = s * s;
+        double power = 1.0;
+
+        for (int band = 0; band < EqBands; ++band)
+        {
+            if (m_toDb[band] != 0.0)
+            {
+                power *= MagnitudeSquared(m_to[band], phi);
+            }
+        }
+        return power > 0.0 ? 10.0 * std::log10(power) : -300.0;
+    }
+
+    double Equalizer::LevelDb() const noexcept
+    {
+        return m_gainTo > 0.0 ? 20.0 * std::log10(m_gainTo) : -300.0;
+    }
+
     void Equalizer::ClearState() noexcept
     {
         for (auto& state : m_state)
@@ -337,4 +362,43 @@ namespace Detail
         }
     }
 }
+}
+
+namespace Dsp
+{
+    double EqResponse(const Settings& settings, const double* frequenciesHz, double* responseDb, size_t count, int sampleRate) noexcept
+    {
+        // (the same filters as the ones which play: the display can't differ from the sound)
+        Settings shown = settings;
+        shown.eqEnabled = true;
+
+        const auto clamp = [](float db) noexcept
+        {
+            return std::isnan(db) ? 0.f : std::min(12.f, std::max(-12.f, db));
+        };
+        for (float& gain : shown.eqGainDb)
+        {
+            gain = clamp(gain);
+        }
+        shown.preampDb = clamp(shown.preampDb);
+
+        Detail::Equalizer equalizer;
+
+        if (sampleRate <= 0 || !equalizer.Configure(sampleRate, 1))
+        {
+            for (size_t i = 0; responseDb && i < count; ++i)
+            {
+                responseDb[i] = 0.0;
+            }
+            return 0.0;
+        }
+        equalizer.SetTargets(shown);
+        equalizer.Snap();
+
+        for (size_t i = 0; frequenciesHz && responseDb && i < count; ++i)
+        {
+            responseDb[i] = equalizer.ResponseDb(frequenciesHz[i]);
+        }
+        return equalizer.LevelDb();
+    }
 }

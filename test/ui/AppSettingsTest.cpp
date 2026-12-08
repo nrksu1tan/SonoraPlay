@@ -4,6 +4,7 @@
 #include "UiTestSupport.h"
 #include "definitions.h"
 
+#include <map>
 #include <set>
 #include <string>
 
@@ -72,6 +73,27 @@ TEST(AppSettings, ExclusiveRoundTrip)
     EXPECT_TRUE(AppSettings::IsExclusiveOutput(config));
     AppSettings::SetExclusiveOutput(config, false);
     EXPECT_FALSE(AppSettings::IsExclusiveOutput(config));
+}
+
+TEST(AppSettings, ExclusiveRefusedRoundTrip)
+{
+    auto config = MakeConfig();
+    EXPECT_TRUE(AppSettings::GetExclusiveRefused(config).empty());
+
+    std::map<std::string, std::string> devices;
+    devices["{0.0.0.00000000}.{aaaa}"] = "Speakers (Virtual Audio)";
+    devices["{0.0.0.00000000}.{bbbb}"] = "A name\twith a tab\nand a line";
+    devices["{0.0.0.00000000}.{cccc}"] = "";
+    AppSettings::SetExclusiveRefused(config, devices);
+
+    const auto read = AppSettings::GetExclusiveRefused(config);
+    ASSERT_EQ(read.size(), 3u);
+    EXPECT_EQ(read.at("{0.0.0.00000000}.{aaaa}"), "Speakers (Virtual Audio)");
+    EXPECT_EQ(read.at("{0.0.0.00000000}.{bbbb}"), "A name with a tab and a line");
+    EXPECT_EQ(read.at("{0.0.0.00000000}.{cccc}"), "{0.0.0.00000000}.{cccc}");
+
+    AppSettings::SetExclusiveRefused(config, {});
+    EXPECT_TRUE(AppSettings::GetExclusiveRefused(config).empty());
 }
 
 TEST(AppSettings, SoundSettingsRoundTrip)

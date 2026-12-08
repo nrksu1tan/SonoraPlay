@@ -19,4 +19,18 @@ namespace ConnectionInfo
 
     // "ALAC 48 kHz · 24-bit": Compact() without the protocol
     QString Format(const QString& info);
+
+    // What the sender sends: all of its sound, or the sound of one app (its other sounds stay on the device).
+    //
+    // AirPlay 2 tells it with the type of its stream, which the sender chooses by itself: "buffered" is the
+    // playback of one app, "realtime" is the sound of the whole device.
+    // AirPlay 1 has the realtime stream only: the whole device, except for iTunes and Music, which are apps
+    // sending their own sound (senderDetails: RaopServer::GetSenderDetails(), e.g. "AirPlay 1, iTunes/12.13 (...)").
+    enum class Scope
+    {
+        Unknown,
+        AllSound,
+        OneApp
+    };
+    Scope SoundScope(const QString& info, const QString& senderDetails = {});
 }

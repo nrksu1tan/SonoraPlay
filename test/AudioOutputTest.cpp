@@ -827,6 +827,39 @@ TEST(AudioOutput, OptionsAreClamped)
     Audio::SetOutputOptions(saved);
 }
 
+TEST(AudioOutput, ARefusedExclusiveDeviceIsToldOnce)
+{
+    const auto saved = Audio::GetExclusiveRefused();
+    Audio::SetExclusiveRefused({});
+
+    vector<string> told;
+    Audio::SetExclusiveRefusedHandler([&told](const string& id, const string& name) { told.push_back(id + "|" + name); });
+
+    EXPECT_FALSE(Audio::IsExclusiveRefused("device-a"));
+    Audio::AddExclusiveRefused("device-a", "Device A");
+    Audio::AddExclusiveRefused("device-a", "Device A");
+    Audio::AddExclusiveRefused("", "no id");
+    EXPECT_TRUE(Audio::IsExclusiveRefused("device-a"));
+    EXPECT_FALSE(Audio::IsExclusiveRefused("device-b"));
+    ASSERT_EQ(1u, told.size());
+    EXPECT_EQ("device-a|Device A", told.front());
+
+    // (of the settings: known already, not told again)
+    Audio::SetExclusiveRefused({ "device-b" });
+    EXPECT_FALSE(Audio::IsExclusiveRefused("device-a"));
+    EXPECT_TRUE(Audio::IsExclusiveRefused("device-b"));
+    Audio::AddExclusiveRefused("device-b", "Device B");
+    EXPECT_EQ(1u, told.size());
+
+    // without a handler it's still remembered
+    Audio::SetExclusiveRefusedHandler(nullptr);
+    Audio::AddExclusiveRefused("device-c", "Device C");
+    EXPECT_TRUE(Audio::IsExclusiveRefused("device-c"));
+    EXPECT_EQ(1u, told.size());
+
+    Audio::SetExclusiveRefused(saved);
+}
+
 TEST(AudioOutput, PlaysOnTheDefaultDevice)
 {
     if (Audio::ListDevices().empty())

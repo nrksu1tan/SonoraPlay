@@ -16,6 +16,7 @@
 class QLabel;
 class QAbstractButton;
 class QLineEdit;
+class QPushButton;
 class QScrollArea;
 class QStackedWidget;
 class QVBoxLayout;
@@ -51,6 +52,7 @@ struct SettingsValues
     int         startFillMs{ 0 };
     int         customDeviceBufferMs{ 0 };
     bool        exclusive{ false };
+    QString     exclusiveNote;              // instead of its subtitle while it's on: where it doesn't work
 
     // control
     bool        noMediaControl{ false };
@@ -120,6 +122,9 @@ public:
     // the mini player has been dragged into another corner
     void SetMiniPlayerCorner(int corner);
 
+    // an update is ready: the button of the About page says "Update to <version>" (empty: "Check for updates")
+    void SetUpdateVersion(const QString& version);
+
     // (preview)
     QScrollArea* PageScrollArea(Page page) const;
     void SetSearchText(const QString& text);
@@ -129,6 +134,10 @@ signals:
     void Changed();
 
     void CheckUpdatesRequested();
+    void ReportProblemRequested();
+
+    // "Update to x" (see SetUpdateVersion)
+    void InstallUpdateRequested();
     void OpenLogFolderRequested();
 
 protected:
@@ -186,8 +195,9 @@ private:
     QPointer<QLineEdit>                 m_name;
     QPointer<ui::ToggleSwitch>          m_requirePassword;
     QPointer<ui::Row>                   m_passwordRow;
+    QPointer<ui::Row>                   m_exclusiveRow;
     QPointer<QLineEdit>                 m_password;
-    QPointer<ui::ToggleSwitch>          m_airPlay2;
+    QPointer<ui::SegmentedControl>      m_airPlay2;                 // all sound (AirPlay 1) or AirPlay 2
     QPointer<ui::Row>                   m_airPlay2Row;
     QPointer<ui::ComboBox>              m_dnsSd;
 
@@ -221,4 +231,6 @@ private:
     QPointer<ui::ToggleSwitch>          m_checkForUpdates;
     QPointer<ui::ComboBox>              m_language;
     QPointer<ui::ToggleSwitch>          m_logToFile;
+    QPointer<QPushButton>               m_updatesButton;
+    QString                             m_updateVersion;
 };

@@ -43,8 +43,9 @@ namespace ui
         explicit TurntableView(QWidget* parent = nullptr);
 
         // the line at the top: a colored dot, e.g. "Connected: iPhone", and the protocol on the right
+        // ("AirPlay 2 · one app", with a tooltip which explains it)
         void SetStatus(Status status, const QString& text);
-        void SetProtocol(const QString& protocol);
+        void SetProtocol(const QString& protocol, const QString& toolTip = {});
 
         // without a sender: a title and a hint (how to connect)
         void SetIdleTexts(const QString& title, const QString& hint);

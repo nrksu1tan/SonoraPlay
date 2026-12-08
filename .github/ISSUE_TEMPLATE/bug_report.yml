@@ -1,0 +1,47 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The quickest way is **About > Report a problem** in Sonora Play: it fills in the details below for you.
+
+        Sonora Play plays sound only: video and screen mirroring aren't supported.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Problem
+      options:
+        - Not in the AirPlay list
+        - No sound
+        - Sound stutters or drops
+        - Video or screen mirroring
+        - Pause and buttons
+        - Closes or freezes
+        - Something else
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: After a pause of a few minutes, the sound doesn't come back.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Sending device and app
+      placeholder: iPhone 15, iOS 18.2, Apple Music
+  - type: textarea
+    id: system
+    attributes:
+      label: Sonora Play and Windows
+      description: Filled in by "Report a problem" in Sonora Play. Otherwise the version of Sonora Play and of Windows.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines are filled in by "Report a problem" (addresses and names taken out). For the whole log, switch on Settings > System > Write a log file, repeat the problem, then attach SonoraPlay.log. After a crash, attach the .dmp file from the folder Sonora Play opens.
+      render: text

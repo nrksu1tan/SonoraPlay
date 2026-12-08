@@ -253,6 +253,9 @@ namespace ui
         void paintEvent(QPaintEvent* event) override;
         bool event(QEvent* event) override;
 
+        // a bipolar slider (a gain) goes back to its middle
+        void mouseDoubleClickEvent(QMouseEvent* event) override;
+
     private:
         bool m_bipolar{ false };
         bool m_neutral{ false };

@@ -261,6 +261,30 @@ namespace Localization::Russian
 		case StringID::EQ_PRESET_LOUDNESS:
 			return "Тонкомпенсация"s;
 
+		case StringID::EQ_PRESET_ROCK:
+			return "Рок"s;
+
+		case StringID::EQ_PRESET_POP:
+			return "Поп"s;
+
+		case StringID::EQ_PRESET_ELECTRONIC:
+			return "Электроника"s;
+
+		case StringID::EQ_PRESET_HIPHOP:
+			return "Хип-хоп"s;
+
+		case StringID::EQ_PRESET_JAZZ:
+			return "Джаз"s;
+
+		case StringID::EQ_PRESET_CLASSICAL:
+			return "Классика"s;
+
+		case StringID::EQ_PRESET_ACOUSTIC:
+			return "Акустика"s;
+
+		case StringID::EQ_PRESET_SPEECH:
+			return "Речь и подкасты"s;
+
 		case StringID::EQ_PRESET_CUSTOM:
 			return "Свой"s;
 
@@ -306,11 +330,7 @@ namespace Localization::Russian
 		case StringID::UPDATE_AVAILABLE_TITLE:
 			return "Доступно обновление"s;
 
-		case StringID::UPDATE_AVAILABLE_TEXT:
-			return "Вышла Sonora Play %1. Нажмите, чтобы открыть страницу загрузки."s;
 
-		case StringID::UPDATE_AVAILABLE_QUESTION:
-			return "Вышла Sonora Play %1 (у вас %2).\nОткрыть страницу загрузки?"s;
 
 		case StringID::UPDATE_UP_TO_DATE:
 			return "У вас последняя версия Sonora Play (%1)."s;
@@ -440,7 +460,7 @@ namespace Localization::Russian
 			return "10 полос от 31 Гц до 16 кГц"s;
 
 		case StringID::SUBTITLE_PREAMP:
-			return "Снижает уровень перед эквалайзером, чтобы усиленные полосы не искажались"s;
+			return "Делает весь звук тише или громче. Искажений не будет: лишнее снимается автоматически"s;
 
 		case StringID::EQ_HINT:
 			return "Эквалайзер действует на весь звук Sonora Play — и для AirPlay 1, и для AirPlay 2. Изменения слышны сразу."s;
@@ -503,10 +523,43 @@ namespace Localization::Russian
 			return "Введите пароль, иначе защита не включится"s;
 
 		case StringID::SUBTITLE_AIRPLAY2:
-			return "Буферизованный звук с iOS 11, macOS 10.13 и новее. AirPlay 1 работает всегда"s;
+			return "iPhone, iPad и Mac подключаются по AirPlay 2, старые устройства по AirPlay 1"s;
 
 		case StringID::SUBTITLE_AIRPLAY2_UNAVAILABLE:
 			return "Недоступно в этой сборке (нет FFmpeg)"s;
+
+		case StringID::LABEL_AIRPLAY_MODE:
+			return "Режим AirPlay"s;
+
+		case StringID::AIRPLAY_MODE_ALL:
+			return "Только AirPlay 1"s;
+
+		case StringID::SUBTITLE_AIRPLAY_ALL:
+			return "Все устройства подключаются по старому AirPlay 1"s;
+
+		case StringID::SCOPE_ALL_SOUND:
+			return "весь звук"s;
+
+		case StringID::SCOPE_ONE_APP:
+			return "одно приложение"s;
+
+		case StringID::TOOLTIP_SCOPE_ALL_SOUND:
+			return "Устройство передаёт весь свой звук"s;
+
+		case StringID::TOOLTIP_SCOPE_ONE_APP:
+			return "Устройство передаёт звук только одного приложения, остальные звуки остаются на нём. Это устройство выбирает само."s;
+
+		case StringID::INSTANCE_NOT_RESPONDING:
+			return "Sonora Play уже запущен, но не отвечает.\nЗавершите его в диспетчере задач и запустите Sonora Play снова."s;
+
+		case StringID::NOTICE_EXCLUSIVE_REFUSED:
+			return "Монопольный режим не работает на «%1». Sonora Play играет там через микшер Windows и больше его не пробует: каждая попытка прерывает звук других приложений."s;
+
+		case StringID::SUBTITLE_EXCLUSIVE_REFUSED:
+			return "Не работает на «%1»: там звук идёт через микшер Windows"s;
+
+		case StringID::SUBTITLE_PREAMP_AUTO:
+			return "Автоматически снижено на %1 дБ, чтобы поднятые полосы не искажали звук"s;
 
 		case StringID::SUBTITLE_DNS_SD:
 			return "Как приёмник объявляет себя в сети"s;
@@ -602,7 +655,7 @@ namespace Localization::Russian
 			return "Запускается без открытия окна"s;
 
 		case StringID::SUBTITLE_CHECK_UPDATES:
-			return "Уведомление о выходе новой версии"s;
+			return "Новые версии ставятся в один клик"s;
 
 		case StringID::SUBTITLE_LANGUAGE:
 			return "Применится после перезапуска"s;
@@ -680,7 +733,7 @@ namespace Localization::Russian
 			return "Устройство спросит его при первом подключении. Пароль хранится зашифрованным под вашей учётной записью Windows и не покидает этот компьютер."s;
 
 		case StringID::HELP_AIRPLAY2:
-			return "iPhone, iPad и Mac с iOS 11, macOS 10.13 и новее подключаются по AirPlay 2: звук буферизуется заранее, поэтому на слабом Wi-Fi меньше обрывов, а приложения, которые показывают только колонки AirPlay 2, смогут играть сюда. AirPlay 1 работает в любом случае. После переключения приёмник перезапускается."s;
+			return "AirPlay 2: iPhone, iPad и Mac с iOS 11, macOS 10.13 и новее подключаются по AirPlay 2, всё более старое по AirPlay 1. Звук приходит заранее, поэтому на слабом Wi-Fi меньше обрывов, и компьютер может играть вместе с другими колонками AirPlay 2. Только AirPlay 1: все устройства работают по старому протоколу. Попробуйте его, если с AirPlay 2 что-то не играет. После переключения приёмник перезапускается, и через несколько секунд iPhone снова его находит."s;
 
 		case StringID::HELP_DNS_SD:
 			return "Как приёмник сообщает о себе в сети, чтобы появиться в списке AirPlay. «Системное» — служба, встроенная в Windows, «Apple Bonjour» — служба Bonjour, если она установлена (например, вместе с iTunes). Если приёмника не видно на iPhone, попробуйте другой вариант. После переключения приёмник перезапускается."s;
@@ -704,13 +757,13 @@ namespace Localization::Russian
 			return "Для наушников: подмешивает немного каждого канала в другой, как это происходит с колонками в комнате. Жёстко разведённое стерео (например, старые записи) перестаёт звучать «внутри головы». С колонками лучше выключить."s;
 
 		case StringID::HELP_EQUALIZER:
-			return "Поднимает или опускает 10 частотных полос, от глубокого баса (31 Гц) до «воздуха» (16 кГц). Действует на весь звук Sonora Play, звук других приложений не меняется. Изменения слышны сразу."s;
+			return "Поднимает или опускает 10 частотных полос, от глубокого баса (31 Гц) до «воздуха» (16 кГц). Действует на весь звук Sonora Play, звук других приложений не меняется. Изменения слышны сразу. График показывает, как эквалайзер на самом деле меняет звук. Двойной щелчок по полосе возвращает её к 0 дБ."s;
 
 		case StringID::HELP_EQ_PRESET:
 			return "Готовые настройки полос. Если сдвинуть полосу вручную, включится «Свой», он сохраняется. «Сбросить» возвращает все полосы к 0 дБ."s;
 
 		case StringID::HELP_PREAMP:
-			return "Снижает весь сигнал перед эквалайзером. Поднятые полосы могут сделать звук громче максимума, и он начнёт искажаться. Опустите предусиление примерно на столько же, на сколько поднята самая высокая полоса."s;
+			return "Общий уровень звука с эквалайзером. Поднятые полосы могли бы сделать звук громче максимума и исказить его, поэтому Sonora Play сам снижает уровень ровно настолько, насколько нужно; на сколько именно, написано под этим параметром. Если с эквалайзером стало тише, прибавьте громкость на устройстве или в Windows."s;
 
 		case StringID::HELP_MEDIA_CONTROLS:
 			return "Кнопки Sonora Play и мультимедийные клавиши клавиатуры (пауза, следующий, предыдущий, громкость) управляют воспроизведением на iPhone. Если выключить, кнопки станут неактивными, а клавиши достанутся Windows."s;
@@ -755,7 +808,7 @@ namespace Localization::Russian
 			return "Когда вы запускаете Sonora Play сами, программа сразу уходит в трей (или на панель задач, если значка в трее нет)."s;
 
 		case StringID::HELP_CHECK_UPDATES:
-			return "Раз в день Sonora Play спрашивает у github.com последний выпуск и сообщает о новой версии. О вас и вашем компьютере ничего не отправляется, сама программа ничего не устанавливает."s;
+			return "Раз в день Sonora Play спрашивает у github.com последний выпуск. Новая версия загружается в фоне и проверяется (контрольная сумма и подпись), потом один клик устанавливает её, и Sonora Play запускается снова. Без вашего клика ничего не устанавливается, о вас и вашем компьютере ничего не отправляется."s;
 
 		case StringID::HELP_LANGUAGE:
 			return "«Автоматически» следует языку интерфейса Windows. Если перевода нет, текст показывается на английском. Новый язык включится после перезапуска Sonora Play."s;
@@ -771,6 +824,217 @@ namespace Localization::Russian
 
 		case StringID::ABOUT_AUTHOR:
 			return "Автор"s;
+
+		case StringID::BUTTON_UPDATE:
+			return "Обновить"s;
+
+
+		case StringID::UPDATE_RELEASE_NOTES:
+			return "Что нового"s;
+
+
+
+		case StringID::UPDATE_DOWNLOADING:
+			return "Загрузка Sonora Play %1…"s;
+
+		case StringID::UPDATE_INSTALLING:
+			return "Разрешите установку, когда Windows спросит."s;
+
+		case StringID::UPDATE_DOWNLOAD_FAILED:
+			return "Не удалось загрузить обновление. Проверьте подключение к интернету или скачайте его со страницы выпуска."s;
+
+		case StringID::UPDATE_CHECKSUM_FAILED:
+			return "Загруженный файл повреждён: контрольная сумма не совпадает. Ничего не установлено. Попробуйте ещё раз."s;
+
+		case StringID::UPDATE_NOT_INSTALLED:
+			return "Обновление не установлено: Windows не разрешила установку или установщик не запустился."s;
+
+		case StringID::MENU_UPDATE_TO:
+			return "Обновить до %1"s;
+
+		case StringID::UPDATE_DONE:
+			return "Sonora Play обновлена до версии %1."s;
+
+		case StringID::UPDATE_SIGNATURE_FAILED:
+			return "Обновление подписано не издателем Sonora Play. Ничего не установлено."s;
+
+		case StringID::UPDATE_BANNER_TEXT:
+			return "Вышла Sonora Play %1 (у вас %2). Она загрузится в фоне и установится, когда музыка не играет."s;
+
+		case StringID::UPDATE_WAITING:
+			return "Sonora Play %1 готова. Она установится, как только музыка остановится, и Sonora Play запустится снова сама."s;
+
+		case StringID::BUTTON_REMIND_LATER:
+			return "Напомнить позже"s;
+
+		case StringID::BUTTON_SKIP_VERSION:
+			return "Пропустить версию"s;
+
+		case StringID::BUTTON_INSTALL_NOW:
+			return "Установить сейчас"s;
+
+		case StringID::GROUP_HELP:
+			return "Помощь и отзывы"s;
+
+		case StringID::REPORT_PROBLEM:
+			return "Сообщить о проблеме"s;
+
+		case StringID::REPORT_PROBLEM_SUBTITLE:
+			return "Откроет обращение на GitHub с версией и сведениями о системе"s;
+
+		case StringID::SUGGEST_IDEA:
+			return "Предложить идею"s;
+
+		case StringID::SUGGEST_IDEA_SUBTITLE:
+			return "Чему Sonora Play научиться дальше?"s;
+
+		case StringID::WHATS_NEW_SUBTITLE:
+			return "Что изменилось в версии %1"s;
+
+		case StringID::STAR_PROJECT:
+			return "Поставить звезду на GitHub"s;
+
+		case StringID::STAR_PROJECT_SUBTITLE:
+			return "Так программу проще найти другим"s;
+
+		case StringID::ABOUT_BY:
+			return "Автор: %1"s;
+
+		case StringID::REPORT_INTRO:
+			return "Опишите, что случилось. Откроется GitHub с готовым обращением, его можно проверить перед отправкой."s;
+
+		case StringID::REPORT_WHAT:
+			return "Что случилось?"s;
+
+		case StringID::REPORT_WHAT_PLACEHOLDER:
+			return "Например: после паузы в несколько минут звук не возвращается"s;
+
+		case StringID::REPORT_DEVICE:
+			return "Устройство и приложение, с которого играете"s;
+
+		case StringID::REPORT_DEVICE_PLACEHOLDER:
+			return "Например: iPhone 15, iOS 18.2, Apple Music"s;
+
+		case StringID::REPORT_SYSTEM:
+			return "Добавить сведения о Sonora Play и Windows"s;
+
+		case StringID::REPORT_SYSTEM_HINT:
+			return "Версии и настройки, без личных данных."s;
+
+		case StringID::REPORT_LOG_ON:
+			return "Подробный журнал включён. Приложите к обращению файл SonoraPlay.log из этой папки."s;
+
+		case StringID::BUTTON_OPEN_GITHUB:
+			return "Открыть на GitHub"s;
+
+		case StringID::BUTTON_COPY:
+			return "Копировать"s;
+
+		case StringID::REPORT_COPIED:
+			return "Скопировано"s;
+
+		case StringID::STATUS_PAUSED:
+			return "На паузе"s;
+
+		case StringID::REPORT_KIND:
+			return "Что не так?"s;
+
+		case StringID::KIND_NOT_FOUND:
+			return "Нет в списке AirPlay"s;
+
+		case StringID::KIND_NO_SOUND:
+			return "Нет звука"s;
+
+		case StringID::KIND_STUTTER:
+			return "Звук прерывается"s;
+
+		case StringID::KIND_VIDEO:
+			return "Видео или повтор экрана"s;
+
+		case StringID::KIND_CONTROL:
+			return "Пауза и кнопки"s;
+
+		case StringID::KIND_CRASH:
+			return "Закрывается или зависает"s;
+
+		case StringID::KIND_OTHER:
+			return "Другое"s;
+
+		case StringID::TIP_NOT_FOUND:
+			return "Сеть и брандмауэр Windows в порядке. Проверьте, что iPhone и компьютер в одной сети Wi-Fi, и выключите и снова включите Wi-Fi на iPhone."s;
+
+		case StringID::TIP_NO_SOUND:
+			return "Проверьте устройство вывода и его громкость в настройках звука Sonora Play."s;
+
+		case StringID::TIP_STUTTER:
+			return "Обычно помогает задержка побольше: Настройки > Звук > Задержка. Ещё звук прерывается, если Wi-Fi слабый."s;
+
+		case StringID::TIP_VIDEO:
+			return "Sonora Play принимает только звук: видео и повтор экрана не поддерживаются. Если звук из видеоприложения сюда не идёт, попробуйте другой режим AirPlay в Настройки > Приёмник."s;
+
+		case StringID::TIP_CONTROL:
+			return "Кнопки работают, пока iPhone подключён или стоит на паузе. Журнал ниже покажет, что произошло, не убирайте его из обращения."s;
+
+		case StringID::BUTTON_FIX:
+			return "Исправить"s;
+
+		case StringID::BUTTON_OPEN_SETTINGS:
+			return "Открыть настройки"s;
+
+		case StringID::REPORT_LOG_LINES:
+			return "И последние строки журнала (%1), без адресов и имён."s;
+
+		case StringID::REPORT_SHOW:
+			return "Показать"s;
+
+		case StringID::REPORT_HIDE:
+			return "Скрыть"s;
+
+		case StringID::REPORT_CRASH_WHAT:
+			return "Sonora Play закрылась с ошибкой."s;
+
+		case StringID::REPORT_CRASH_HINT:
+			return "Приложите к обращению файл отчёта (.dmp) из этой папки."s;
+
+		case StringID::NOTICE_NOT_FOUND_TITLE:
+			return "iPhone может не найти Sonora Play"s;
+
+		case StringID::NOTICE_PUBLIC_TEXT:
+			return "В Windows эта сеть общедоступная, и Windows не пускает AirPlay. Дома сделайте её частной."s;
+
+		case StringID::NOTICE_BLOCKED_TEXT:
+			return "Брандмауэр Windows блокирует Sonora Play."s;
+
+		case StringID::NOTICE_NO_RULE_TEXT:
+			return "В брандмауэре Windows нет разрешения для Sonora Play."s;
+
+		case StringID::NOTICE_VPN_TEXT:
+			return "Включён VPN (%1). Если iPhone не находит Sonora Play, выключите его."s;
+
+		case StringID::NOTICE_NO_NETWORK_TEXT:
+			return "Компьютер не подключён к сети. Подключите его к той же сети Wi-Fi, что и iPhone."s;
+
+		case StringID::BUTTON_MAKE_PRIVATE:
+			return "Сделать частной"s;
+
+		case StringID::NOTICE_FIX_FAILED:
+			return "Не получилось: Windows не разрешила изменения."s;
+
+		case StringID::NOTICE_FIXED:
+			return "Готово. Теперь iPhone найдёт Sonora Play."s;
+
+		case StringID::NOTICE_CRASH_TITLE:
+			return "В прошлый раз Sonora Play закрылась с ошибкой"s;
+
+		case StringID::NOTICE_CRASH_TEXT:
+			return "Отчёт сохранён. Отправьте его, чтобы ошибку исправили."s;
+
+		case StringID::BUTTON_REPORT:
+			return "Сообщить"s;
+
+		case StringID::NOTICE_CLOSE:
+			return "Закрыть"s;
+
 
 		}
 		return English::GetString(id);

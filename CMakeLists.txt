@@ -18,6 +18,11 @@ endif()
 if (MSVC)
     # sources (translations) are UTF-8
     add_compile_options(/utf-8)
+
+    # Release: SonoraPlay.pdb as well (kept with each release), so a crash report (.dmp) shows where it happened;
+    # /Z7: the debug info in the object files (no PDB shared by the parallel compilers)
+    add_compile_options($<$<CONFIG:Release>:/Z7>)
+    add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 
 # locate packages
@@ -104,7 +109,9 @@ set(UI_SOURCES  app/ui/Theme.cpp
                 app/ui/Grouped.cpp
                 app/ui/Record.cpp
                 app/ui/TurntableView.cpp
-                app/ui/MiniPlayer.cpp)
+                app/ui/MiniPlayer.cpp
+                app/ui/NoticeBar.cpp
+                app/ui/UpdateBanner.cpp)
 
 # everything of the app but main(): a library, which the app and the UI tests link
 set(APP_SOURCES app/MainDlg.cpp
@@ -114,8 +121,14 @@ set(APP_SOURCES app/MainDlg.cpp
                 app/AppSettings.cpp
                 app/SoundSettings.cpp
                 app/SettingsDlg.cpp
+                app/BugReportDlg.cpp
+                app/CrashHandler.cpp
+                app/Diagnostics.cpp
+                app/InstanceGuard.cpp
+                app/NetworkCheck.cpp
                 app/UiPreview.cpp
                 app/UpdateChecker.cpp
+                app/Updater.cpp
                 app/WindowsMultimediaStateReceiver.cpp
                 ${UI_SOURCES}
                 ${LOCALIZATION_SOURCES})
@@ -141,7 +154,7 @@ target_link_libraries(SonoraApp PUBLIC spdlog::spdlog spdlog::spdlog_header_only
 target_link_libraries(SonoraApp PUBLIC Sockpp::sockpp-static)
 target_link_libraries(SonoraApp PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
 target_link_libraries(SonoraApp PUBLIC unofficial::wintoast::wintoast)
-target_link_libraries(SonoraApp PUBLIC windowsapp winhttp dwmapi)
+target_link_libraries(SonoraApp PUBLIC windowsapp winhttp dwmapi iphlpapi ole32 oleaut32 dbghelp)
 
 # the Windows resource file (icon, version info); the look is drawn in code (app/ui)
 set(APP_RESOURCE app/SonoraPlay.rc)
@@ -181,7 +194,8 @@ if (BUILD_TESTING)
                         test/NetworkHardeningTest.cpp
                         test/PcmToolsTest.cpp
                         test/DspTest.cpp
-                        test/AudioOutputTest.cpp)
+                        test/AudioOutputTest.cpp
+                        test/PauseResumeTest.cpp)
 
     add_executable(SonoraPlayTest ${TEST_SOURCES})
 
@@ -216,7 +230,14 @@ if (BUILD_TESTING)
                         test/ui/TurntableViewTest.cpp
                         test/ui/MiniPlayerTest.cpp
                         test/ui/TimeLabelTest.cpp
-                        test/ui/AppSettingsTest.cpp)
+                        test/ui/AppSettingsTest.cpp
+                        test/ui/UpdaterTest.cpp
+                        test/ui/UpdateBannerTest.cpp
+                        test/ui/BugReportTest.cpp
+                        test/ui/DiagnosticsTest.cpp
+                        test/ui/InstanceGuardTest.cpp
+                        test/ui/NetworkCheckTest.cpp
+                        test/ui/NoticeBarTest.cpp)
 
     add_executable(SonoraPlayUiTest ${UI_TEST_SOURCES})
     set_property(TARGET SonoraPlayUiTest PROPERTY CXX_STANDARD 20)

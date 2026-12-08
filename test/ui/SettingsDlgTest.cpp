@@ -178,23 +178,46 @@ TEST_F(SettingsDlgTest, EverySwitchChangesExactlyItsSetting)
     }
 }
 
-TEST_F(SettingsDlgTest, AirPlay2Switch)
+TEST_F(SettingsDlgTest, AirPlayMode)
 {
     auto dlg = Create();
-    ui::Row* row = FindRow(dlg.get(), QStringLiteral("AirPlay 2"));
+    ui::Row* row = Row(dlg.get(), StringID::LABEL_AIRPLAY_MODE);
     ASSERT_NE(row, nullptr);
-    auto* toggle = qobject_cast<ui::ToggleSwitch*>(row->Control());
-    ASSERT_NE(toggle, nullptr);
-    toggle->click();
+    auto* mode = qobject_cast<ui::SegmentedControl*>(row->Control());
+    ASSERT_NE(mode, nullptr);
+    ASSERT_EQ(mode->Count(), 2);
+    EXPECT_EQ(mode->ItemText(0), S(config, StringID::AIRPLAY_MODE_ALL));
+    EXPECT_EQ(mode->CurrentIndex(), 1);
+    EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::SUBTITLE_AIRPLAY2));
+
+    // all sound: AirPlay 1
+    mode->SetCurrentIndex(0);
+    emit mode->Activated(0);
     EXPECT_FALSE(dlg->Values().airPlay2);
+    EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::SUBTITLE_AIRPLAY_ALL));
     EXPECT_EQ(changes, 1);
+
+    mode->SetCurrentIndex(1);
+    emit mode->Activated(1);
+    EXPECT_TRUE(dlg->Values().airPlay2);
+    EXPECT_EQ(changes, 2);
+}
+
+TEST_F(SettingsDlgTest, AirPlayModeStartsWithAllSound)
+{
+    values.airPlay2 = false;
+    auto dlg = Create();
+    auto* mode = Control<ui::SegmentedControl>(dlg.get(), StringID::LABEL_AIRPLAY_MODE);
+    ASSERT_NE(mode, nullptr);
+    EXPECT_EQ(mode->CurrentIndex(), 0);
+    EXPECT_FALSE(dlg->Values().airPlay2);
 }
 
 TEST_F(SettingsDlgTest, AirPlay2UnavailableWithoutFfmpeg)
 {
     values.airPlay2Supported = false;
     auto dlg = Create();
-    ui::Row* row = FindRow(dlg.get(), QStringLiteral("AirPlay 2"));
+    ui::Row* row = Row(dlg.get(), StringID::LABEL_AIRPLAY_MODE);
     ASSERT_NE(row, nullptr);
     EXPECT_FALSE(row->Control()->isEnabled());
     EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::SUBTITLE_AIRPLAY2_UNAVAILABLE));
@@ -205,7 +228,7 @@ TEST_F(SettingsDlgTest, PasswordTurnsAirPlay2Off)
     values.hasPassword = true;
     values.password = QStringLiteral("secret");
     auto dlg = Create();
-    ui::Row* row = FindRow(dlg.get(), QStringLiteral("AirPlay 2"));
+    ui::Row* row = Row(dlg.get(), StringID::LABEL_AIRPLAY_MODE);
     ASSERT_NE(row, nullptr);
     EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::LABEL_AIRPLAY2_PASSWORD_NOTE));
 }
@@ -696,4 +719,35 @@ TEST_F(SettingsDlgTest, ShowingItOpensJustItself)
         Settle(1);
     }
     EXPECT_LE(shown.count, 2);  // (Show, and the native window)
+}
+
+TEST_F(SettingsDlgTest, ExclusiveModeTellsWhereItDoesNotWork)
+{
+    const QString note = S(config, StringID::SUBTITLE_EXCLUSIVE_REFUSED).arg(QStringLiteral("Speakers (Virtual Audio)"));
+    values.exclusive = true;
+    values.exclusiveNote = note;
+    auto dlg = Create();
+    ui::Row* row = Row(dlg.get(), StringID::LABEL_EXCLUSIVE_MODE);
+    ASSERT_NE(row, nullptr);
+    auto* toggle = qobject_cast<ui::ToggleSwitch*>(row->Control());
+    ASSERT_NE(toggle, nullptr);
+    EXPECT_EQ(row->Subtitle()->text(), note);
+
+    // off: the usual subtitle. On again: every device is tried again, so the note is gone
+    toggle->click();
+    EXPECT_FALSE(dlg->Values().exclusive);
+    EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::SUBTITLE_EXCLUSIVE));
+    toggle->click();
+    EXPECT_TRUE(dlg->Values().exclusive);
+    EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::SUBTITLE_EXCLUSIVE));
+}
+
+TEST_F(SettingsDlgTest, ExclusiveModeOffHasNoNote)
+{
+    values.exclusive = false;
+    values.exclusiveNote = QStringLiteral("a note");
+    auto dlg = Create();
+    ui::Row* row = Row(dlg.get(), StringID::LABEL_EXCLUSIVE_MODE);
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->Subtitle()->text(), S(config, StringID::SUBTITLE_EXCLUSIVE));
 }

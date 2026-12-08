@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,6 +51,11 @@ namespace AppSettings
 
     bool IsExclusiveOutput(const SharedPtr<IValueCollection>& config);
     void SetExclusiveOutput(const SharedPtr<IValueCollection>& config, bool exclusive);
+
+    // the devices which have refused the exclusive mode (Audio::SetExclusiveRefused), id -> name: they aren't asked
+    // again, until the exclusive mode is turned off and on
+    std::map<std::string, std::string> GetExclusiveRefused(const SharedPtr<IValueCollection>& config);
+    void SetExclusiveRefused(const SharedPtr<IValueCollection>& config, const std::map<std::string, std::string>& devices);
 
     // passes the output options of the config to the audio output (used from the next playback on)
     void ApplyOutputOptions(const SharedPtr<IValueCollection>& config) noexcept;

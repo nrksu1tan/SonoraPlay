@@ -1,6 +1,7 @@
 #include "UiPreview.h"
 #include "AppInfo.h"
 #include "AppSettings.h"
+#include "BugReportDlg.h"
 #include "SettingsDlg.h"
 #include "TimeLabel.h"
 #include "localization/LanguageManager.h"
@@ -11,6 +12,8 @@
 #include "ui/Grouped.h"
 #include "ui/Icons.h"
 #include "ui/MiniPlayer.h"
+#include "ui/NoticeBar.h"
+#include "ui/UpdateBanner.h"
 #include "ui/Style.h"
 #include "ui/Theme.h"
 #include "ui/TurntableView.h"
@@ -22,11 +25,13 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QPainterPath>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextStream>
+#include <QVBoxLayout>
 
 #include <cmath>
 #include <functional>
@@ -284,8 +289,10 @@ namespace
 
             view->SetSession(true);
             view->SetStatus(playing ? ui::TurntableView::Status::Playing : ui::TurntableView::Status::Connected,
-                playing ? context.GetString(StringID::STATUS_PLAYING_FROM).arg(client) : context.GetString(StringID::STATUS_CONNECTED) + client);
-            view->SetProtocol(QStringLiteral("AirPlay 2"));
+                playing ? context.GetString(StringID::STATUS_PLAYING_FROM).arg(client) :
+                context.GetString(StringID::STATUS_PAUSED) + QStringLiteral(" \u00B7 ") + client);
+            view->SetProtocol(QStringLiteral("AirPlay 2 \u00B7 ") + context.GetString(StringID::SCOPE_ONE_APP),
+                context.GetString(StringID::TOOLTIP_SCOPE_ONE_APP));
 
             if (state == MainState::PlayingBright)
             {
@@ -340,7 +347,7 @@ namespace
             }
             else
             {
-                mini.SetTrack(QStringLiteral("Slow Morning"), QStringLiteral("Quiet Harbor"));
+                mini.SetTrack(QStringLiteral("Slow Morning"), context.GetString(StringID::STATUS_PAUSED) + QStringLiteral(" \u00B7 Quiet Harbor"));
             }
         }
         mini.resize(mini.sizeHint());
@@ -359,6 +366,45 @@ namespace
             gradient.setColorAt(1., ui::Theme::Instance().IsDark() ? QColor(0x3A, 0x22, 0x3F) : QColor(0xEC, 0xD6, 0xE0));
             painter.fillRect(QRectF(QPointF(), QSizeF(canvas.size()) / canvas.devicePixelRatio()), gradient);
         }
+        painter.drawPixmap(QPointF(20, 20), pixmap);
+        painter.end();
+        return canvas;
+    }
+
+    // the banner of an update, on a piece of "desktop"
+    QImage BannerView(Context& context, ui::UpdateBanner::Mode mode)
+    {
+        const auto S = [&context](int id) { return context.GetString(id); };
+        ui::UpdateBanner banner;
+        banner.SetButtonTexts(S(StringID::BUTTON_UPDATE), S(StringID::BUTTON_REMIND_LATER), S(StringID::BUTTON_SKIP_VERSION),
+            S(StringID::BUTTON_INSTALL_NOW), S(StringID::UPDATE_RELEASE_NOTES), S(StringID::CLOSE));
+
+        const QString title = S(StringID::UPDATE_AVAILABLE_TITLE);
+
+        switch (mode)
+        {
+        case ui::UpdateBanner::Mode::Offer:
+            banner.SetMode(mode, title, S(StringID::UPDATE_BANNER_TEXT).arg(QStringLiteral("1.3.0"), QString::fromUtf8(AppInfo::Version)));
+            break;
+
+        case ui::UpdateBanner::Mode::Downloading:
+            banner.SetMode(mode, title, S(StringID::UPDATE_DOWNLOADING).arg(QStringLiteral("1.3.0")));
+            banner.SetProgress(0.42);
+            break;
+
+        default:
+            banner.SetMode(mode, title, S(StringID::UPDATE_WAITING).arg(QStringLiteral("1.3.0")));
+            break;
+        }
+        const QPixmap pixmap = Grab(&banner);
+
+        QImage canvas((pixmap.size() / pixmap.devicePixelRatio() + QSize(40, 40)) * pixmap.devicePixelRatio(), QImage::Format_ARGB32_Premultiplied);
+        canvas.setDevicePixelRatio(pixmap.devicePixelRatio());
+        QPainter painter(&canvas);
+        QLinearGradient gradient(0, 0, canvas.width(), canvas.height());
+        gradient.setColorAt(0., ui::Theme::Instance().IsDark() ? QColor(0x1B, 0x26, 0x3B) : QColor(0xC9, 0xD8, 0xEA));
+        gradient.setColorAt(1., ui::Theme::Instance().IsDark() ? QColor(0x3A, 0x22, 0x3F) : QColor(0xEC, 0xD6, 0xE0));
+        painter.fillRect(QRectF(QPointF(), QSizeF(canvas.size()) / canvas.devicePixelRatio()), gradient);
         painter.drawPixmap(QPointF(20, 20), pixmap);
         painter.end();
         return canvas;
@@ -399,6 +445,38 @@ namespace
         {
             auto view = MainView(context, MainState::Idle);
             context.Save(Grab(view.get()), QStringLiteral("main-idle"));
+        }
+        // ... with a notice above the turntable (as MainDlg puts it)
+        if (full)
+        {
+            for (const bool crash : { false, true })
+            {
+                QWidget window;
+                auto* layout = new QVBoxLayout(&window);
+                layout->setContentsMargins(0, 0, 0, 0);
+                layout->setSpacing(0);
+                auto* frame = new QWidget(&window);
+                auto* frameLayout = new QVBoxLayout(frame);
+                frameLayout->setContentsMargins(16, 12, 16, 0);
+                auto* notice = new ui::NoticeBar(frame);
+                notice->SetCloseText(S(StringID::NOTICE_CLOSE));
+
+                if (crash)
+                {
+                    notice->SetNotice(ui::NoticeBar::Kind::Error, S(StringID::NOTICE_CRASH_TITLE), S(StringID::NOTICE_CRASH_TEXT),
+                        S(StringID::BUTTON_REPORT));
+                }
+                else
+                {
+                    notice->SetNotice(ui::NoticeBar::Kind::Warning, S(StringID::NOTICE_NOT_FOUND_TITLE), S(StringID::NOTICE_PUBLIC_TEXT),
+                        S(StringID::BUTTON_MAKE_PRIVATE));
+                }
+                frameLayout->addWidget(notice);
+                layout->addWidget(frame);
+                auto view = MainView(context, MainState::Idle);
+                layout->addWidget(view.release(), 1);
+                context.Save(Grab(&window), crash ? QStringLiteral("main-notice-crash") : QStringLiteral("main-notice-network"));
+            }
         }
         QPixmap playing;
         {
@@ -443,6 +521,15 @@ namespace
             twice.fill(Qt::black);
             view->render(&twice);
             context.Save(twice, QStringLiteral("main-playing-2x"));
+        }
+
+        // the banner of an update
+        context.Save(BannerView(context, ui::UpdateBanner::Mode::Offer), QStringLiteral("update-offer"));
+
+        if (full)
+        {
+            context.Save(BannerView(context, ui::UpdateBanner::Mode::Downloading), QStringLiteral("update-downloading"));
+            context.Save(BannerView(context, ui::UpdateBanner::Mode::Waiting), QStringLiteral("update-waiting"));
         }
 
         // the mini player (on a "desktop", and as it is for the README)
@@ -535,6 +622,45 @@ namespace
                 Settle();
                 context.Save(dialog.grab(), QStringLiteral("settings-search-none"));
                 dialog.SetSearchText({});
+            }
+        }
+
+        // "Report a problem"
+        if (full)
+        {
+            BugReportDlg::Input input;
+            input.systemDetails = QStringLiteral("Sonora Play 1.2.0 (installed, x86_64)\nWindows: Windows 11 Version 24H2 (10.0.26100, x86_64)\n"
+                "AirPlay 2: on | password: off | service discovery: Windows\nOutput: Windows default device | exclusive mode: off\n"
+                "Last sender: iPhone16,1, iPhone OS 18.2, AirPlay 870.14.1\nNetwork: private | firewall: allowed | VPN: off");
+            input.device = QStringLiteral("iPhone16,1, iPhone OS 18.2, AirPlay 870.14.1");
+            input.debugLog = true;
+
+            for (int i = 0; i < 80; ++i)
+            {
+                input.log << QStringLiteral("[2026-12-08 10:%1:00.000] [info] RTSP SET_PARAMETER from <ip1>").arg(i % 60, 2, 10, QLatin1Char('0'));
+            }
+            {
+                BugReportDlg report(S, input, nullptr);
+                report.SetKind(BugReportDlg::Kind::NoSound);
+                report.WhatField()->setPlainText(context.language == QStringLiteral("ru") ? QStringLiteral("После паузы звук не возвращается") :
+                    QStringLiteral("After a pause, the sound doesn't come back"));
+                context.Save(Grab(&report), QStringLiteral("report"));
+            }
+            {
+                BugReportDlg::Input notFound = input;
+                notFound.device.clear();
+                notFound.debugLog = false;
+                notFound.networkProblem = S(StringID::NOTICE_PUBLIC_TEXT);
+                notFound.canFixNetwork = true;
+                BugReportDlg report(S, notFound, nullptr);
+                report.SetKind(BugReportDlg::Kind::NotFound);
+                context.Save(Grab(&report), QStringLiteral("report-not-found"));
+            }
+            {
+                BugReportDlg::Input crash = input;
+                crash.crash = QStringLiteral("Sonora Play 1.2.0, 2026-12-08 10:41:07\nexception 0xC0000005 in SonoraPlay.exe+0x1A2B3C, thread 7412");
+                BugReportDlg report(S, crash, nullptr);
+                context.Save(Grab(&report), QStringLiteral("report-crash"));
             }
         }
 

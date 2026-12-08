@@ -559,9 +559,10 @@ namespace ui
         ApplyColors();
     }
 
-    void TurntableView::SetProtocol(const QString& protocol)
+    void TurntableView::SetProtocol(const QString& protocol, const QString& toolTip)
     {
         m_protocol->setText(protocol);
+        m_protocol->setToolTip(toolTip);
         m_protocol->setVisible(!protocol.isEmpty());
     }
 
