@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15.0)
-project(SonoraPlay VERSION 1.2.0 LANGUAGES CXX)
+project(SonoraPlay VERSION 1.3.0 LANGUAGES CXX)
 
 if (NOT WIN32)
     message(FATAL_ERROR "Sonora Play builds on Windows only")

@@ -15,7 +15,7 @@
 #define SONORA_VERSION_MAJOR        1
 #endif
 #ifndef SONORA_VERSION_MINOR
-#define SONORA_VERSION_MINOR        2
+#define SONORA_VERSION_MINOR        3
 #endif
 #ifndef SONORA_VERSION_PATCH
 #define SONORA_VERSION_PATCH        0
@@ -23,7 +23,7 @@
 
 // "x.y.z" (the fallback has to match the numbers above)
 #ifndef SONORA_VERSION
-#define SONORA_VERSION              "1.2.0"
+#define SONORA_VERSION              "1.3.0"
 #endif
 
 // version resource: FILEVERSION / PRODUCTVERSION (the strings are SONORA_VERSION)

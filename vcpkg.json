@@ -1,6 +1,6 @@
 {
   "name": "sonora-play",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "AirPlay 2 audio receiver for Windows (formerly ShairportQt)",
   "homepage": "https://github.com/nrksu1tan/SonoraPlay",
   "license": "GPL-3.0-only",
